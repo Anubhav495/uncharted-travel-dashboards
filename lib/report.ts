@@ -34,14 +34,23 @@ const breakdown = z.object({ data: z.array(z.object({
     pageviews: z.number(),
 })) });
 
-async function supabase(endpoint: string, options: RequestInit) {
-    const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: key } = process.env;
-    if (!SUPABASE_URL || !key) throw new Error('Missing reporting database configuration');
-    const response = await fetch(new URL('/rest/v1/' + endpoint, SUPABASE_URL), {
+async function supabase(endpoint: 'rpc/analytics_report' | `booking_requests?${string}`, options: RequestInit) {
+    const analytics = endpoint === 'rpc/analytics_report';
+    const url = analytics ? process.env.ANALYTICS_SUPABASE_URL : process.env.SUPABASE_URL;
+    const key = analytics ? process.env.ANALYTICS_SUPABASE_SECRET_KEY : process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!url || !key) throw new Error('Missing reporting database configuration');
+    const target = new URL('/rest/v1/' + endpoint, url);
+    if (target.protocol !== 'https:') throw new Error('Expected an HTTPS project URL');
+    const travelUrl = process.env.SUPABASE_URL;
+    if (analytics && (key === process.env.SUPABASE_SERVICE_ROLE_KEY ||
+        (travelUrl && target.hostname === new URL(travelUrl).hostname))) {
+        throw new Error('Analytics requires a separate project');
+    }
+    const response = await fetch(target, {
         ...options,
         headers: {
             apikey: key,
-            Authorization: 'Bearer ' + key,
+            ...(!analytics && !key.startsWith('sb_secret_') && { Authorization: 'Bearer ' + key }),
             'Content-Type': 'application/json',
             ...options.headers,
         },
@@ -121,7 +130,7 @@ async function loadReport(days: number, device: string, end: number) {
         optional(async () => {
             const query = new URLSearchParams({ select: 'id', created_at: 'gte.' + since });
             query.append('created_at', 'lt.' + until);
-            const response = await supabase('booking_requests?' + query, {
+            const response = await supabase(`booking_requests?${query}`, {
                 method: 'HEAD', headers: { Prefer: 'count=exact' },
             });
             const total = response.headers.get('content-range')?.split('/')[1];
