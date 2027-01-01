@@ -1,0 +1,98 @@
+import '@testing-library/jest-dom';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { getServerSession } from 'next-auth/next';
+import { signIn } from 'next-auth/react';
+import type { GetServerSidePropsContext } from 'next';
+import Dashboard, { getServerSideProps } from '../pages/index';
+import { getReport, type Report } from '../lib/report';
+import { authOptions } from '../lib/auth';
+
+const mockRouter = { query: {}, replace: jest.fn() };
+jest.mock('next/router', () => ({ useRouter: () => mockRouter }));
+jest.mock('next-auth/next', () => ({ getServerSession: jest.fn() }));
+jest.mock('next-auth/react', () => ({ signIn: jest.fn() }));
+jest.mock('../lib/report', () => ({ getReport: jest.fn() }));
+
+const report: Report = {
+    totals: { visitors: 8, pageviews: 10 }, sources: null, pages: [], devices: [],
+    days: 7, from: '2026-08-01', to: '2026-08-07', device: '', health: null, enquiries: 1,
+    behaviour: {
+        first_event: '2026-08-01', latest: '2026-08-07', median: 30, mean: 35, timed: 5, sessions: 7,
+        counts: { form_opened: 3 }, exits: { '/': 3 }, vitals: { LCP: 2100 }, login: [3, 2, 1, 1],
+        funnels: [
+            { page: '/destinations/hampta-pass', viewed: 4, seen: 3, clicked: 2, opened: 2, started: 1, sent: 1, confirmed: 1, median: 15 },
+            { page: '/destinations/sar-pass-trek', viewed: 1, seen: 1, clicked: 1, opened: 1, started: 0, sent: 0, confirmed: 0, median: 45 },
+        ],
+    },
+};
+
+const original = process.env;
+beforeEach(() => {
+    jest.resetAllMocks();
+    mockRouter.query = {};
+    process.env = {
+        ...original, NEXTAUTH_SECRET: 'test-only', NEXTAUTH_URL: 'https://analytics.example.org',
+        GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'test-only',
+        DASHBOARD_VIEWER_EMAILS: 'admin@example.org, Viewer@example.org',
+    };
+});
+afterEach(() => { process.env = original; });
+
+it('requires a verified Google sign-in matching an exact viewer address', async () => {
+    const signIn = authOptions.callbacks!.signIn!;
+    const check = (email: string, verified: boolean) => signIn({
+        user: { id: 'test', email },
+        account: { provider: 'google', providerAccountId: 'test', type: 'oauth' },
+        profile: { email, email_verified: verified },
+    } as Parameters<typeof signIn>[0]);
+    expect(await check('viewer@example.org', true)).toBe(true);
+    expect(await check('viewer@example.org', false)).toBe(false);
+    expect(await check('other@example.org', true)).toBe(false);
+});
+
+it('isolates anonymous, unconfigured and revoked sessions from report data', async () => {
+    const context = { req: {}, res: { setHeader: jest.fn() }, query: {} } as unknown as GetServerSidePropsContext;
+    (getServerSession as jest.Mock).mockResolvedValueOnce(null).mockResolvedValue({ user: { email: 'viewer@example.org' } });
+    expect(await getServerSideProps(context)).toEqual({ props: { state: 'anonymous' } });
+    delete process.env.DASHBOARD_VIEWER_EMAILS;
+    expect(await getServerSideProps(context)).toEqual({ props: { state: 'unconfigured' } });
+    expect(getReport).not.toHaveBeenCalled();
+    process.env.DASHBOARD_VIEWER_EMAILS = 'viewer@example.org';
+    (getReport as jest.Mock).mockResolvedValue(report);
+    expect(await getServerSideProps(context)).toEqual({ props: { report } });
+    process.env.DASHBOARD_VIEWER_EMAILS = 'admin@example.org';
+    expect(await getServerSideProps(context)).toEqual({ props: { state: 'denied' } });
+    expect(getReport).toHaveBeenCalledTimes(1);
+    expect(context.res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
+});
+
+it('carries only approved filters through sign-in and link sharing', async () => {
+    mockRouter.query = { days: '7', device: 'mobile', trek: 'hampta-pass', callbackUrl: 'https://outside.example' };
+    const path = '/?days=7&device=mobile&trek=hampta-pass';
+    const { rerender } = render(<Dashboard state="anonymous" />);
+    fireEvent.click(screen.getByText('Sign in with Google'));
+    expect(signIn).toHaveBeenCalledWith('google', { callbackUrl: path });
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    rerender(<Dashboard report={{ ...report, device: 'mobile' }} />);
+    fireEvent.click(screen.getByText('Copy report link'));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Link copied'));
+    expect(writeText).toHaveBeenCalledWith(window.location.origin + path);
+});
+
+it('uses one session and trek population for the funnel and preserves other filters', () => {
+    const { rerender } = render(<Dashboard report={report} />);
+    expect(screen.getByText('Enquiry funnel · 20.0%')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '/destinations/hampta-pass' } });
+    expect(mockRouter.replace).toHaveBeenCalledWith('/?days=7&trek=hampta-pass', undefined, { shallow: true, scroll: false });
+    mockRouter.query = { trek: 'hampta-pass' };
+    rerender(<Dashboard report={report} />);
+    expect(screen.getByText('Enquiry funnel · 25.0%')).toBeInTheDocument();
+    expect(screen.getByText('Source unavailable')).toBeInTheDocument();
+});
+
+it('does not report 100% abandonment when only page views arrived', () => {
+    render(<Dashboard report={{ ...report, behaviour: { ...report.behaviour!, first_event: null } }} />);
+    expect(screen.getByText(/No custom milestones/)).toBeInTheDocument();
+    expect(screen.queryByText(/Enquiry funnel/)).toBeNull();
+});
