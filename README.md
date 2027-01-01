@@ -1,0 +1,38 @@
+# Uncharted Travel dashboards
+
+Private Next.js reporting app for approved Google accounts. The [travel frontend](https://github.com/Anubhav495/uncharted-travel-fe) collects events and owns the Supabase migration. Both apps deploy independently. The dashboard reads aggregates and does not register another tracker.
+
+## Local development
+
+Run `npm ci` on Node.js 20 or newer. Copy `.env.example` to `.env.local` and use a local OAuth callback at `http://localhost:3100/api/auth/callback/google`. Start the dashboard with `npm run dev`. Run `npm test` and `npm run build` to verify changes. Do not commit credentials.
+
+## Host and share the dashboard
+
+1. Import `Anubhav495/uncharted-travel-dashboards` as a separate Vercel project and keep **Root Directory** at the repository root. Use the assigned production address ending in `.vercel.app`. No domain purchase or DNS change is needed. The dashboard has its own lockfile and builds with `npm ci` and `npm run build`. Without access settings it displays a setup message and reads no reports.
+2. Copy the stable production URL from the new project's Domains panel. Use it for `NEXTAUTH_URL` and add the exact URL followed by `/api/auth/callback/google` to a dedicated Google OAuth web client. For example, if Vercel assigns `example-dashboard.vercel.app`, the callback is `https://example-dashboard.vercel.app/api/auth/callback/google`. Deployment-specific preview URLs change.
+3. In the dashboard project's production environment settings, supply the values in [.env.example](.env.example). Use an independent `NEXTAUTH_SECRET`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Set `DASHBOARD_VIEWER_EMAILS` to comma-separated approved Google email addresses. The server checks Google verification at sign-in and the current allowlist on every report request.
+4. Set `ANALYTICS_PROJECT_ID` and `ANALYTICS_TEAM_ID` to the **travel site's** Vercel IDs, and `ANALYTICS_VERCEL_TOKEN` to a token with the minimum reporting permissions. Keep `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` pointed at the original travel database for the booking count only. Set `ANALYTICS_SUPABASE_URL` to the separate analytics project's API origin and `ANALYTICS_SUPABASE_SECRET_KEY` to its server secret key. Use separate revocable secret keys for the dashboard and the travel site's Drain. The reporting RPC cannot fall back to the booking database. Keep all credentials server-only. Redeploy the dashboard when changing environment variables.
+5. Open the dashboard's production address, sign in, select a period, device and trek, then use **Copy report link**. Links preserve filters for a rolling period. They contain no credentials and grant no access. To revoke access, remove the viewer's email and redeploy. If Vercel Deployment Protection is enabled, viewers also need access through that layer.
+
+Reports render on the server. Only aggregates reach the browser. The dashboard uses complete calendar days in Asia/Kolkata and a five-minute in-process cache. Missing sources show as unavailable. Compare the results with Vercel for the same period. Function health combines production booking and authentication invocations, including GETs.
+
+## Data collection
+
+Follow the [travel site's analytics guide](https://github.com/Anubhav495/uncharted-travel-fe/blob/develop/docs/analytics.md) to configure the signed Drain receiver and run `supabase/analytics/schema.sql` on the separate analytics project only. Send Drains to the travel site. The dashboard does not ingest events. Reporting windows, hosting, feature entitlement and usage costs are separate from the free project address.
+
+## Read the numbers
+
+- Vercel supplies visitor and page totals directly. A drained page view only establishes sequence for journey analysis. There is no second page-view or performance tracker.
+- Each session uses a daily pseudonym and resets after 30 minutes of inactivity. The date range, daily key rotation, multiple tabs, blocked requests, redirect changes or delayed delivery can split or merge observations. The last recorded page is an estimate of where someone left.
+- The main funnel counts one ordered journey per trek per session. A click establishes exposure and a valid submit implies interaction. The signed-out branch requires a matching same-tab Google return within 30 minutes. Missing returns may include cancellations. Existing pending requests can stop progression and appear separately as events.
+- Browser confirmations require HTTP 201. Database totals count saved rows created in the period. They can differ if notification delivery delays the response. Never add these totals. Interaction bars include retries and validation events.
+- Active time counts focused visible time until 30 seconds without input. Deltas are sent on leaving the page, hiding the tab or at one-minute checkpoints. The mean and median cover timed sessions only. Long reading pauses and final unloads may be undercounted.
+- The device selector affects drained behaviour and Web Vitals. The trek selector affects the main enquiry funnel only. Traffic, health and database totals remain site-wide. No sign-in cookies, raw form data, search terms or personal identifiers should be sent as event properties.
+
+## Adding dashboards
+
+Register a new report in `pages/_app.tsx` and call the shared `access` guard before fetching data in each server-side loader. Test signed-out, approved and removed viewers.
+
+## Preview with sample data
+
+![Visitor journeys with synthetic data](docs/visitor-journeys.png)
