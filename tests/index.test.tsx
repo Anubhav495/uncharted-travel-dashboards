@@ -14,7 +14,7 @@ jest.mock('next-auth/react', () => ({ signIn: jest.fn() }));
 jest.mock('../lib/report', () => ({ getReport: jest.fn() }));
 
 const report: Report = {
-    totals: { visitors: 8, pageviews: 10 }, sources: null, pages: [], devices: [],
+    issues: [], totals: { visitors: 8, pageviews: 10 }, sources: null, pages: [], devices: [],
     days: 7, from: '2026-08-01', to: '2026-08-07', device: '', health: null, enquiries: 1,
     behaviour: {
         first_event: '2026-08-01', latest: '2026-08-07', median: 30, mean: 35, timed: 5, sessions: 7,
@@ -95,4 +95,16 @@ it('does not report 100% abandonment when only page views arrived', () => {
     render(<Dashboard report={{ ...report, behaviour: { ...report.behaviour!, first_event: null } }} />);
     expect(screen.getByText(/No custom milestones/)).toBeInTheDocument();
     expect(screen.queryByText(/Enquiry funnel/)).toBeNull();
+});
+
+it('shows setup guidance only on the report and keeps today in shared links', () => {
+    mockRouter.query = { days: '0' };
+    const { rerender } = render(<Dashboard state="anonymous" />);
+    expect(screen.queryByText(/data sources are unavailable/)).toBeNull();
+    fireEvent.click(screen.getByText('Sign in with Google'));
+    expect(signIn).toHaveBeenCalledWith('google', { callbackUrl: '/?days=0' });
+    rerender(<Dashboard report={{ ...report, days: 0, issues: ['Web Analytics · Missing ANALYTICS_PROJECT_ID.'] }} />);
+    expect(screen.getByText(/Missing ANALYTICS_PROJECT_ID/)).toBeInTheDocument();
+    expect(screen.getByText(/Today so far/)).toBeInTheDocument();
+    expect(screen.getByText('Yesterday')).toHaveAttribute('href', '/?days=1');
 });
