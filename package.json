@@ -8,6 +8,8 @@
     "test": "jest --runInBand"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
+    "lucide-react": "^0.468.0",
     "next": "15.5.31",
     "next-auth": "4.24.15",
     "react": "18.3.1",

@@ -103,7 +103,8 @@ it('uses one session and trek population for the funnel and preserves other filt
 it('does not report 100% abandonment when only page views arrived', () => {
     render(<Dashboard coverage={coverage} report={{ ...report, behaviour: { ...report.behaviour!, first_event: null } }} />);
     expect(screen.getByText(/No custom milestones/)).toBeInTheDocument();
-    expect(screen.queryByText(/Enquiry funnel/)).toBeNull();
+    expect(screen.queryByRole('heading', { name: /Enquiry funnel/ })).toBeNull();
+    expect(screen.queryByText(/Largest drop/)).toBeNull();
 });
 
 it('shows setup guidance only on the report and keeps today in shared links', () => {
@@ -130,7 +131,8 @@ it('shows Vercel p75 values even without behaviour data and distinguishes empty 
 it('distinguishes tracked sessions from trek journeys and flags mismatched device totals', () => {
     const partial = { ...report, totals: { visitors: 8, pageviews: 47 }, devices: [{ label: 'desktop', value: 7 }] };
     const { rerender } = render(<Dashboard coverage={coverage} report={partial} />);
-    expect(screen.getByRole('region', { name: 'Journey counts' })).toHaveTextContent('Tracked sessions 7Trek journeys 5');
+    expect(screen.getByText('Tracked sessions').parentElement?.querySelector('strong')).toHaveTextContent('7');
+    expect(screen.getByText('Trek journeys').parentElement?.querySelector('strong')).toHaveTextContent('5');
     expect(screen.getByText(/repeat views/)).toBeInTheDocument();
     expect(screen.getByText(/47 total views and 7 views by device/)).toBeInTheDocument();
     rerender(<Dashboard coverage={coverage} report={{ ...partial, totals: { visitors: 3, pageviews: 7 } }} />);
@@ -143,6 +145,7 @@ it('separates counts from losses, shows local times and keeps plan limits out of
         ...report.behaviour!, first_event: '2027-01-02T06:29:27.447+00:00', latest: '2027-01-02T08:10:45.021+00:00',
         login: [0, 0, 0, 0], funnels: [trek],
     } }} />);
+    expect(screen.getByText(/Only one trek journey was recorded/)).toBeInTheDocument();
     expect(screen.getByText('Form started').parentElement).toHaveTextContent('0 · 1 dropped off (100.0%)');
     expect(screen.getByText('Request button seen').parentElement).not.toHaveTextContent('dropped off');
     expect(screen.getByText(/Function metrics require Observability Plus/)).toBeInTheDocument();
@@ -209,4 +212,75 @@ it('warns when a shared time is in the future or predates retained sessions', ()
     render(<Dashboard report={{ ...report, days: 0 }} coverage={{ ...coverage, sessions: '2026-08-09T08:00:00Z' }} />);
     expect(screen.getByRole('alert')).toHaveTextContent('Showing today since midnight');
     expect(screen.getByText(/before the first retained session/)).toBeInTheDocument();
+});
+
+it('preserves the selected view across sign-in, links and time filters and discards unknown views', () => {
+    mockRouter.query = { days: '0', last: '30', view: 'funnel', device: 'desktop', trek: 'hampta-pass' };
+    const { rerender } = render(<Dashboard state="anonymous" />);
+    fireEvent.click(screen.getByText('Sign in with Google'));
+    expect(signIn).toHaveBeenCalledWith('google', {
+        callbackUrl: '/?days=0&device=desktop&trek=hampta-pass&last=30&view=funnel',
+    });
+    rerender(<Dashboard report={{ ...report, days: 0, today: { last: 30 }, device: 'desktop' }} coverage={coverage} />);
+    expect(screen.getByText('Yesterday')).toHaveAttribute('href', '/?days=1&device=desktop&trek=hampta-pass&view=funnel');
+    expect(screen.getByRole('link', { name: 'Traffic' })).toHaveAttribute('href', '/?days=0&device=desktop&trek=hampta-pass&last=30&view=traffic');
+    expect(screen.getByText('25.0%')).toBeInTheDocument();
+    expect(screen.getByText(/journeys confirmed/)).toHaveTextContent("1 of 4 journeys confirmed");
+    mockRouter.query = { view: 'https://outside.example' };
+    rerender(<Dashboard report={report} coverage={coverage} />);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Visitor journeys');
+});
+
+it('sorts treks without moving the selected drill-down and links to the correct funnel', () => {
+    mockRouter.query = { view: 'treks', trek: 'sar-pass-trek' };
+    render(<Dashboard report={report} coverage={coverage} />);
+    const rows = () => screen.getAllByRole('row');
+    expect(rows()[1]).toHaveTextContent('Hampta Pass');
+    fireEvent.click(screen.getByRole('button', { name: /Median active time/ }));
+    expect(rows()[1]).toHaveTextContent('Sar Pass');
+    fireEvent.click(screen.getByRole('button', { name: /Median active time/ }));
+    expect(rows()[1]).toHaveTextContent('Hampta Pass');
+    expect(screen.getByRole('link', { name: 'Full funnel' })).toHaveAttribute('href', '/?days=7&trek=sar-pass-trek&view=funnel');
+});
+
+it('uses a device share chart only when Vercel accounts for all views', () => {
+    mockRouter.query = { view: 'traffic' };
+    const devices = [{ label: 'mobile', value: 7 }, { label: 'desktop', value: 3 }];
+    const { rerender } = render(<Dashboard report={{ ...report, devices }} coverage={coverage} />);
+    expect(screen.getByText('70%')).toBeInTheDocument();
+    rerender(<Dashboard report={{ ...report, totals: null, devices }} coverage={coverage} />);
+    expect(screen.queryByText('70%')).toBeNull();
+    expect(screen.getByText('Device breakdown')).toBeInTheDocument();
+});
+
+it('keeps site health independent of journey availability and labels real zero values', () => {
+    mockRouter.query = { view: 'health' };
+    render(<Dashboard coverage={coverage} report={{ ...report, behaviour: null, speed: { LCP: 2700, INP: 501, CLS: 0 } }} />);
+    expect(screen.getByText('CLS 0.000')).toBeInTheDocument();
+    expect(screen.getByText(/^Needs improvement/)).toBeInTheDocument();
+    expect(screen.getByText(/^Poor/)).toBeInTheDocument();
+    expect(screen.getByText(/^Good/)).toBeInTheDocument();
+    expect(screen.queryByText(/Behaviour reports unavailable/)).toBeNull();
+});
+
+it('highlights the biggest loss by count even if a later step loses a higher percentage', () => {
+    const trek = { ...report.behaviour!.funnels[0], viewed: 120, seen: 70, clicked: 45, opened: 20, started: 8, sent: 4, confirmed: 0 };
+    render(<Dashboard coverage={coverage} report={{ ...report, behaviour: { ...report.behaviour!, funnels: [trek] } }} />);
+    const summary = screen.getByText('Largest drop-off by count').closest('article');
+    expect(summary).toHaveTextContent('Trek viewed → Request button seen');
+    expect(summary).toHaveTextContent('41.7%');
+    expect(summary).toHaveTextContent('50 of 120');
+    expect(screen.getByText('Confirmed', { selector: '.step > span' }).parentElement).toHaveTextContent('4 dropped off (100.0%)');
+});
+
+it('keeps rates undefined for an empty funnel and still reports available site traffic', () => {
+    mockRouter.query = { view: 'funnel' };
+    const empty = { ...report, behaviour: { ...report.behaviour!, funnels: [] } };
+    const { rerender } = render(<Dashboard coverage={coverage} report={empty} />);
+    expect(screen.getByText(/No trek pages/)).toBeInTheDocument();
+    expect(screen.queryByText('Confirmation rate')).toBeNull();
+    mockRouter.query = {};
+    rerender(<Dashboard coverage={coverage} report={empty} />);
+    expect(screen.getByText('Visitors').parentElement?.querySelector('strong')).toHaveTextContent('8');
+    expect(screen.getByText('Trek journeys').parentElement?.querySelector('strong')).toHaveTextContent('0');
 });
