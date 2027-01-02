@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { TodayRange } from './filters';
 
 export type Funnel = {
     page: string;
@@ -73,8 +74,8 @@ function checkResponse(response: Response, resource: string) {
     throw new ReportIssue(`HTTP ${response.status}. ${hint}`);
 }
 
-async function supabase(endpoint: 'rpc/analytics_report' | `booking_requests?${string}`, options: RequestInit) {
-    const analytics = endpoint === 'rpc/analytics_report';
+export async function supabase(endpoint: 'rpc/analytics_report' | `analytics_events?${string}` | `booking_requests?${string}`, options: RequestInit) {
+    const analytics = !endpoint.startsWith('booking_requests?');
     const urlName = analytics ? 'ANALYTICS_SUPABASE_URL' : 'SUPABASE_URL';
     const keyName = analytics ? 'ANALYTICS_SUPABASE_SECRET_KEY' : 'SUPABASE_SERVICE_ROLE_KEY';
     const [url, key] = requireSettings(urlName, keyName);
@@ -112,7 +113,7 @@ async function supabase(endpoint: 'rpc/analytics_report' | `booking_requests?${s
 const day = 86_400_000;
 const ist = 330 * 60_000;
 
-async function loadReport(days: number, device: string, start: number, end: number) {
+async function loadReport(days: number, device: string, start: number, end: number, today: TodayRange | null) {
     const issues = new Set<string>();
     let functionPlanLimited = false;
     function recordIssue(source: string, error: unknown) {
@@ -218,7 +219,7 @@ async function loadReport(days: number, device: string, start: number, end: numb
             if (!(error instanceof FunctionPlanLimit)) throw error;
             // Non-Plus queries must start within the last 30 minutes. Allow for transit.
             const recent = end - 29 * 60_000;
-            if (days !== 0 || start >= recent) {
+            if (today || days !== 0 || start >= recent) {
                 functionPlanLimited = true;
                 return null;
             }
@@ -275,7 +276,7 @@ async function loadReport(days: number, device: string, start: number, end: numb
             if (!(error instanceof WindowRejected)) throw error;
             // A partial IST day is not a rolling 24-hour window. Older reports
             // must never silently include data collected after the selected dates.
-            if (days !== 0 && days !== 28) throw error;
+            if (today || (days !== 0 && days !== 28)) throw error;
             const duration = days === 0 ? day : 7 * day;
             const range = { start: new Date(end - duration).toISOString(), end: until };
             const result = await readSpeed(range);
@@ -309,7 +310,7 @@ async function loadReport(days: number, device: string, start: number, end: numb
         }),
         optional('Speed Insights', speedInsights),
     ]);
-    return { functionPlanLimited, speed, issues: [...issues].sort(), health, totals, sources, pages, devices, enquiries, behaviour, days, device,
+    return { today, reportRange, functionPlanLimited, speed, issues: [...issues].sort(), health, totals, sources, pages, devices, enquiries, behaviour, days, device,
         from: new Date(start + ist).toISOString().slice(0, 10),
         to: new Date(end + ist - 1).toISOString().slice(0, 10) };
 }
@@ -319,16 +320,34 @@ export type Report = Awaited<ReturnType<typeof loadReport>>;
 // Bounded cache of aggregate results only, behind the server-side authorization check.
 const cache = new Map<string, { expires: number; report: Promise<Report> }>();
 
-export function getReport(days: number, device: string) {
+function minutes(time: string) {
+    const [hour, minute] = time.split(':').map(Number);
+    return hour * 60 + minute;
+}
+
+export function getReport(days: number, device: string, selection: TodayRange | null = null) {
     const now = Date.now();
     const midnight = Math.floor((now + ist) / day) * day - ist;
-    const key = days + device;
+    let start = midnight - days * day;
+    let end = days === 0 ? Math.max(now, midnight + 1) : midnight;
+    let today = days === 0 ? selection : null;
+    if (today && 'last' in today) {
+        start = Math.max(midnight, end - today.last * 60_000);
+    } else if (today) {
+        const requestedStart = midnight + minutes(today.start) * 60_000;
+        // A shared Today link may be opened on another day before its start.
+        if (requestedStart >= now) today = null;
+        else {
+            start = requestedStart;
+            if (today.end) end = Math.min(end, midnight + minutes(today.end) * 60_000);
+        }
+    }
+    const key = JSON.stringify([midnight, days, device, today]);
     const entry = cache.get(key);
     if (entry && entry.expires > now) return entry.report;
-    // Zero complete days means today so far. Keep the existing completed-day windows.
-    const start = midnight - days * day;
-    const end = days === 0 ? Math.max(now, midnight + 1) : midnight;
-    const report = loadReport(days, device, start, end);
+    const report = loadReport(days, device, start, end, today);
+    // Arbitrary minute ranges must not grow the cache without bound.
+    if (!entry && cache.size >= 64) cache.delete(cache.keys().next().value!);
     cache.set(key, { expires: Math.min(midnight + day, now + 300_000), report });
     return report;
 }

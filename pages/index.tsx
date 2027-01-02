@@ -4,22 +4,26 @@ import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { signIn } from 'next-auth/react';
 import { useState } from 'react';
+import { Availability, TodayControls, istTime } from '../components/ReportTime';
+import { getCoverage, type Coverage } from '../lib/coverage';
 import { access } from '../lib/auth';
 import { getReport, type Report } from '../lib/report';
 import { reportFilters, reportPath } from '../lib/filters';
 
-type Props = { report: Report } | { state: 'anonymous' | 'denied' | 'unconfigured' };
+type ReportProps = { report: Report; coverage: Coverage };
+type Props = ReportProps | { state: 'anonymous' | 'denied' | 'unconfigured' };
 
 export const getServerSideProps: GetServerSideProps<Props> = async context => {
     const state = await access(context);
     if (state !== 'allowed') return { props: { state } };
-    const { days, device } = reportFilters(context.query);
-    return { props: { report: await getReport(days, device) } };
+    const { days, device, today } = reportFilters(context.query);
+    const [report, coverage] = await Promise.all([getReport(days, device, today), getCoverage()]);
+    return { props: { report, coverage } };
 };
 
 export default function Dashboard(props: Props) {
     const router = useRouter();
-    if ('report' in props) return <VisitorJourneys {...props.report} />;
+    if ('report' in props) return <VisitorJourneys {...props} />;
 
     return (
         <main className="mx-auto max-w-lg px-5 py-24">
@@ -60,9 +64,6 @@ function ShareView({ path }: { path: string }) {
 }
 
 const seconds = (value?: number | null) => value == null ? '—' : Math.round(value) + 's';
-const istTime = (value: string) => new Date(value).toLocaleString('en-GB', {
-    timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'medium',
-}) + ' IST';
 const percent = (n: number, d: number) => d ? (n / d * 100).toFixed(1) + '%' : '—';
 const card = 'rounded-xl border border-slate-700 bg-slate-900 p-5';
 const heading = 'text-lg font-semibold mb-4';
@@ -104,12 +105,13 @@ const labels = ['Trek viewed', 'Request button seen', 'Clicked', 'Form opened', 
 const rank = (counts: Record<string, number>) => Object.entries(counts)
     .sort((a, b) => b[1] - a[1]).map(([key, value]) => ({ label: key.replaceAll('_', ' '), value }));
 
-function VisitorJourneys({ functionPlanLimited, issues, speed, days, device, health, totals, sources, pages, devices, enquiries, behaviour, from, to }: Report) {
+function VisitorJourneys({ report, coverage }: ReportProps) {
+    const { today, reportRange, functionPlanLimited, issues, speed, days, device, health, totals, sources, pages, devices, enquiries, behaviour, from, to } = report;
     const router = useRouter();
     const { trek } = reportFilters(router.query);
     const journeys = behaviour?.sessions ? behaviour : null;
     const activeTrek = journeys?.funnels.find(f => f.page === '/destinations/' + trek)?.page || '';
-    const filters = { days, device, trek: activeTrek.split('/').pop() || '' };
+    const filters = { days, device, today, trek: activeTrek.split('/').pop() || '' };
     const path = reportPath(filters);
     const selected = journeys?.funnels.filter(f => !activeTrek || activeTrek === f.page);
     const funnel = stages.map((key, i) => ({
@@ -131,18 +133,19 @@ function VisitorJourneys({ functionPlanLimited, issues, speed, days, device, hea
             <div className="mx-auto max-w-6xl space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                        <p className="text-xs uppercase tracking-widest text-teal-300">Private · {from} – {to} IST</p>
+                        <p className="text-xs uppercase tracking-widest text-teal-300">Private · {from === to ? from : from + ' – ' + to} IST</p>
                         <h1 className="mt-2 text-3xl font-semibold">Visitor journeys</h1>
                     </div>
-                    <nav className="flex flex-wrap gap-2" aria-label="Reporting period">
+                    <nav className="grid w-full grid-cols-2 gap-2 text-center sm:flex sm:w-auto" aria-label="Reporting period">
                         {[0, 1, 7, 28].map(n => <Link key={n} href={reportPath({ ...filters, days: n })}
                             className={'rounded-lg px-4 py-2 ' + (days === n ? 'bg-teal-300 text-slate-950' : 'bg-slate-800')}>
                             {n === 0 ? 'Today' : n === 1 ? 'Yesterday' : n + ' days'}
                         </Link>)}
                     </nav>
                 </div>
+                {days === 0 && <TodayControls key={JSON.stringify(today)} filters={filters} range={reportRange} />}
                 <ShareView key={path} path={path} />
-                {days === 0 && <p className="text-sm text-slate-300">Today so far, since midnight IST. Reports are cached for up to five minutes. Event delivery may take longer.</p>}
+                <Availability coverage={coverage} report={report} />
                 {issues.length > 0 && <section className={card + ' break-words border-amber-700'}>
                     <h2 className="font-semibold text-amber-300">Some data sources are unavailable</h2>
                     <ul className="my-3 list-inside list-disc space-y-1 text-sm">
