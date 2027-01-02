@@ -32,7 +32,8 @@ const summary = z.object({ summary: z.array(z.object({
     dimensions: z.record(z.string(), z.string().nullable()).optional(),
     values: z.record(z.string(), z.number().nullable()),
 })) });
-const traffic = z.object({ data: z.object({ visitors: z.number(), pageviews: z.number() }) });
+const totalsRow = z.object({ visitors: z.number(), pageviews: z.number() });
+const traffic = z.object({ data: z.array(totalsRow.extend({ environment: z.literal('production') })).max(1) });
 const breakdown = z.object({ data: z.array(z.object({
     referrerHostname: z.string().nullish(),
     requestPath: z.string().nullish(),
@@ -149,11 +150,13 @@ async function loadReport(days: number, device: string, start: number, end: numb
     async function vercel(by?: Group) {
         const [projectId, token] = requireSettings('ANALYTICS_PROJECT_ID', 'ANALYTICS_VERCEL_TOKEN');
         const teamId = process.env.ANALYTICS_TEAM_ID?.trim();
-        const url = new URL('https://api.vercel.com/v1/query/web-analytics/visits/' + (by ? 'aggregate' : 'count'));
+        // One production row covers the full period. Never sum distinct visitors across
+        // paths, devices or dates, and never mix in the lifetime count endpoint.
+        const url = new URL('https://api.vercel.com/v1/query/web-analytics/visits/aggregate');
         url.search = new URLSearchParams({
             projectId, since, until: new Date(end - 1).toISOString(),
             ...(teamId && { teamId }),
-            ...(by && { by, limit: '10' }),
+            by: by ?? 'environment', filter: "environment eq 'production'", limit: '10',
         }).toString();
         const response = await fetch(url, {
             headers: { Authorization: 'Bearer ' + token },
@@ -166,7 +169,7 @@ async function loadReport(days: number, device: string, start: number, end: numb
                 pageviews: { metric, aggregation: 'count' },
                 ...(!by && { visitors: { metric, aggregation: 'unique', dimensions: ['visitorId'] } }),
             }, { group: by });
-            if (!by) return { data: rows[0]?.values };
+            if (!by) return { data: rows.map(row => ({ ...row.values, environment: 'production' })) };
             return { data: rows.map(row => ({ [by]: row.dimensions?.[by], pageviews: row.values.pageviews })) };
         }
         checkResponse(response, 'the travel project and team IDs');
@@ -199,7 +202,10 @@ async function loadReport(days: number, device: string, start: number, end: numb
     }
     const [health, totals, sources, pages, devices, enquiries, behaviour, speed] = await Promise.all([
         optional('Observability', apiHealth),
-        optional('Web Analytics', async () => traffic.parse(await vercel()).data),
+        optional('Web Analytics', async () => {
+            const [row] = traffic.parse(await vercel()).data;
+            return row ? totalsRow.parse(row) : { visitors: 0, pageviews: 0 };
+        }),
         group('referrerHostname'), group('requestPath'), group('deviceType'),
         optional('Enquiries', async () => {
             const query = new URLSearchParams({ select: 'id', created_at: 'gte.' + since });

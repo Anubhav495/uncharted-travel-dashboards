@@ -112,6 +112,8 @@ function VisitorJourneys({ issues, speed, days, device, health, totals, sources,
     const funnel = stages.map((key, i) => ({
         label: labels[i], value: selected?.reduce((sum, f) => sum + f[key], 0) ?? 0,
     }));
+    const deviceViews = devices?.reduce((sum, row) => sum + row.value, 0);
+    const trekJourneys = journeys?.funnels.reduce((sum, trek) => sum + trek.viewed, 0);
     const vitals = {
         LCP: speed?.LCP ?? behaviour?.vitals.LCP,
         INP: speed?.INP ?? behaviour?.vitals.INP,
@@ -142,11 +144,13 @@ function VisitorJourneys({ issues, speed, days, device, health, totals, sources,
                     </ul>
                     <p className="text-sm text-slate-300">After changing environment variables in the dashboard project, redeploy it for changes to take effect.</p>
                 </section>}
-                <p className="text-sm text-slate-400">All devices · Vercel traffic and Supabase enquiries. A dash means unavailable.</p>
+                <p className="text-sm text-slate-400">Site-wide · Vercel counts visitors across all pages and devices. Enquiries are requests saved in Supabase. A dash means unavailable.</p>
                 <div className="grid gap-4 sm:grid-cols-3">
                     {[['Visitors', totals?.visitors], ['Page views', totals?.pageviews], ['Enquiries saved', enquiries]].map(([label, value]) =>
                         <div key={label} className={card}>{label}<div className="mt-2 text-3xl">{value ?? '—'}</div></div>)}
                 </div>
+                {totals && devices && devices.length < 10 && deviceViews !== totals.pageviews &&
+                    <p className="text-sm text-amber-300">Vercel returned {totals.pageviews} total views and {deviceViews} views by device. The breakdown is inconsistent with the total.</p>}
                 <div className="grid gap-4 lg:grid-cols-3">
                     <Bars title="Referrers · views" rows={sources} />
                     <Bars title="Top pages · views" rows={pages} />
@@ -168,6 +172,13 @@ function VisitorJourneys({ issues, speed, days, device, health, totals, sources,
                     </div>
                 </div>
                 {!journeys && <p className={card}>{behaviour ? 'No linked visits in this period. Check the device filter and event collection on the travel site.' : 'Behaviour reports unavailable. Check the data sources above.'}</p>}
+                {journeys && <section className={card} aria-label="Journey counts">
+                    <div className="flex flex-wrap gap-x-10 gap-y-2">
+                        <span>Tracked sessions <strong className="ml-2 text-teal-300">{journeys.sessions}</strong></span>
+                        <span>Trek journeys <strong className="ml-2 text-teal-300">{trekJourneys}</strong></span>
+                    </div>
+                    <p className="mt-2 text-sm text-slate-300">These counts follow the device filter. A session resets after 30 minutes of inactivity. Each trek detail page counts once per session, even on repeat views. Gallery views don’t start a trek journey.</p>
+                </section>}
                 {journeys && !journeys.first_event && <p>No custom milestones received. Funnel results are unavailable.</p>}
                 {journeys?.first_event && <>
                     <p className="text-sm text-slate-400">First custom observation in range · {journeys.first_event}. Partial coverage can overstate drop-off.</p>
@@ -205,7 +216,7 @@ function VisitorJourneys({ issues, speed, days, device, health, totals, sources,
                         <Bars title="Last page · sessions" rows={rank(journeys.exits)} />
                         <Bars title="Interactions · event counts" rows={rank(journeys.counts)} />
                     </div>
-                    <p className="text-sm text-slate-400">Journeys use observed page views and a 30-minute inactivity limit. Daily identifier resets and missing events can split visits. An exit or missing return does not prove abandonment.</p>
+                    <p className="text-sm text-slate-400">Vercel visitors and tracked sessions use different identifiers. New tabs, daily resets and missing events can change the session count. An exit or missing return does not prove abandonment.</p>
                 </>}
                 <div className={card}>Speed Insights · p75 {(['LCP', 'INP', 'CLS'] as const).map(key =>
                     <span className="ml-4 inline-block" key={key}>{key} {vitals[key] == null ? '—' : key === 'CLS' ? vitals[key].toFixed(3) : Math.round(vitals[key]) + ' ms'}</span>)}
