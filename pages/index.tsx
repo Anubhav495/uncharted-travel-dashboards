@@ -101,7 +101,7 @@ const labels = ['Trek viewed', 'Request button seen', 'Clicked', 'Form opened', 
 const rank = (counts: Record<string, number>) => Object.entries(counts)
     .sort((a, b) => b[1] - a[1]).map(([key, value]) => ({ label: key.replaceAll('_', ' '), value }));
 
-function VisitorJourneys({ days, device, health, totals, sources, pages, devices, enquiries, behaviour, from, to }: Report) {
+function VisitorJourneys({ issues, days, device, health, totals, sources, pages, devices, enquiries, behaviour, from, to }: Report) {
     const router = useRouter();
     const { trek } = reportFilters(router.query);
     const journeys = behaviour?.sessions ? behaviour : null;
@@ -122,14 +122,22 @@ function VisitorJourneys({ days, device, health, totals, sources, pages, devices
                         <p className="text-xs uppercase tracking-widest text-teal-300">Private · {from} – {to} IST</p>
                         <h1 className="mt-2 text-3xl font-semibold">Visitor journeys</h1>
                     </div>
-                    <nav className="flex gap-2" aria-label="Complete days">
-                        {[1, 7, 28].map(n => <Link key={n} href={reportPath({ ...filters, days: n })}
+                    <nav className="flex flex-wrap gap-2" aria-label="Reporting period">
+                        {[0, 1, 7, 28].map(n => <Link key={n} href={reportPath({ ...filters, days: n })}
                             className={'rounded-lg px-4 py-2 ' + (days === n ? 'bg-teal-300 text-slate-950' : 'bg-slate-800')}>
-                            {n === 1 ? 'Yesterday' : n + ' days'}
+                            {n === 0 ? 'Today' : n === 1 ? 'Yesterday' : n + ' days'}
                         </Link>)}
                     </nav>
                 </div>
                 <ShareView key={path} path={path} />
+                {days === 0 && <p className="text-sm text-slate-300">Today so far, since midnight IST. Reports are cached for up to five minutes. Event delivery may take longer.</p>}
+                {issues.length > 0 && <section className={card + ' break-words border-amber-700'}>
+                    <h2 className="font-semibold text-amber-300">Some data sources are unavailable</h2>
+                    <ul className="my-3 list-inside list-disc space-y-1 text-sm">
+                        {issues.map(issue => <li key={issue}>{issue}</li>)}
+                    </ul>
+                    <p className="text-sm text-slate-300">After changing environment variables in the dashboard project, redeploy it for changes to take effect.</p>
+                </section>}
                 <p className="text-sm text-slate-400">All devices · Vercel traffic and Supabase enquiries. A dash means unavailable.</p>
                 <div className="grid gap-4 sm:grid-cols-3">
                     {[['Visitors', totals?.visitors], ['Page views', totals?.pageviews], ['Enquiries saved', enquiries]].map(([label, value]) =>
@@ -155,7 +163,7 @@ function VisitorJourneys({ days, device, health, totals, sources, pages, devices
                         </Link>)}
                     </div>
                 </div>
-                {!journeys && <p className={card}>{behaviour ? 'No linked visits in this period.' : 'Behaviour reports unavailable. Check the migration and Drain configuration.'}</p>}
+                {!journeys && <p className={card}>{behaviour ? 'No linked visits in this period. Check the device filter and Web Analytics Drain delivery.' : 'Behaviour reports unavailable. Check the data sources above.'}</p>}
                 {journeys && !journeys.first_event && <p>No custom milestones received. Funnel results are unavailable.</p>}
                 {journeys?.first_event && <>
                     <p className="text-sm text-slate-400">First custom observation in range · {journeys.first_event}. Partial coverage can overstate drop-off.</p>
