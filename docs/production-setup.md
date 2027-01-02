@@ -31,6 +31,14 @@ These keys can bypass row-level security. Never use a publishable key or expose 
 
 ## 3. Collect journey events
 
+### Hobby or direct collection
+
+Deploy the direct receiver on **uncharted-travel-fe**. Set the two analytics database settings from step 2 and `NEXT_PUBLIC_BEHAVIOUR_ANALYTICS=direct` on that project's Production environment. Confirm the existing `NEXTAUTH_URL` matches the travel website origin, then rebuild. Keep the Vercel API credentials from step 1 on the dashboard. Skip Drain settings and the paid-plan section below.
+
+Direct collection bypasses Vercel custom events. It uses Vercel Functions and Supabase resources within the applicable quotas. Only Vercel supplies website traffic totals. Performance metrics remain in Vercel without a Speed Insights Drain. Function health depends on API permissions and retention. The [Observability limits](https://vercel.com/docs/observability/limits-and-pricing) list a 12-hour retention window for Hobby. A failed Vercel read leaves journey reporting independent.
+
+### Optional signed Drains on paid plans
+
 [Custom events](https://vercel.com/docs/analytics/custom-events) and [Drains](https://vercel.com/docs/drains/using-drains) require Pro or Enterprise and may incur charges. Check the team's plan and usage pricing before enabling them. Speed Insights export also needs Speed Insights Plus. Leave custom tracking off when the Web Analytics Drain is unavailable.
 
 Set these on **uncharted-travel-fe** in addition to the two analytics database settings above. Preserve its existing booking and authentication settings.
@@ -43,7 +51,9 @@ Set these on **uncharted-travel-fe** in addition to the two analytics database s
 
 Go to **Vercel → Team Settings → Drains → Add Drain**. Select Web Analytics, scope it to the travel site, choose JSON arrays with full sampling and use the custom destination `https://unchartedtravel.in/api/analytics/drain`. Include page views and custom events. Use the identical signature secret above. Add a separate Speed Insights Drain only if needed and supported, with the same endpoint and secret. The receiver expects JSON arrays and rejects NDJSON. See the [travel site's collection guide](https://github.com/Anubhav495/uncharted-travel-fe/blob/develop/docs/analytics.md).
 
-After redeploying, visit a trek page, interact and leave the page. Check Drain delivery and run this read-only query in the analytics SQL Editor.
+### Verify either mode
+
+After redeploying, visit a trek page, interact and leave the page. For direct collection look for HTTP 204 on `/api/analytics/events` in the browser network panel. For signed Drains check delivery in Vercel. Run this read-only query in the analytics SQL Editor.
 
 ```sql
 select name, count(*) as events, max(at) as latest

@@ -163,7 +163,7 @@ function VisitorJourneys({ issues, days, device, health, totals, sources, pages,
                         </Link>)}
                     </div>
                 </div>
-                {!journeys && <p className={card}>{behaviour ? 'No linked visits in this period. Check the device filter and Web Analytics Drain delivery.' : 'Behaviour reports unavailable. Check the data sources above.'}</p>}
+                {!journeys && <p className={card}>{behaviour ? 'No linked visits in this period. Check the device filter and event collection on the travel site.' : 'Behaviour reports unavailable. Check the data sources above.'}</p>}
                 {journeys && !journeys.first_event && <p>No custom milestones received. Funnel results are unavailable.</p>}
                 {journeys?.first_event && <>
                     <p className="text-sm text-slate-400">First custom observation in range · {journeys.first_event}. Partial coverage can overstate drop-off.</p>
@@ -205,7 +205,7 @@ function VisitorJourneys({ issues, days, device, health, totals, sources, pages,
                 </>}
                 <div className={card}>Speed Insights · p75 {(['LCP', 'INP', 'CLS'] as const).map(key =>
                     <span className="ml-4 inline-block" key={key}>{key} {vitals?.[key] == null ? '—' : key === 'CLS' ? vitals[key].toFixed(3) : Math.round(vitals[key]) + ' ms'}</span>)}</div>
-                {behaviour?.latest && <p className="text-xs text-slate-400">Latest drained observation in range · {behaviour.latest}</p>}
+                {behaviour?.latest && <p className="text-xs text-slate-400">Latest observation in range · {behaviour.latest}</p>}
             </div>
         </main>
     );
