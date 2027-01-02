@@ -68,3 +68,51 @@ test.each([
     expect(request).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0][1]?.method).toBe('HEAD');
 });
+
+test('sign-in alone reports missing variable names and never requests data', async () => {
+    process.env.ANALYTICS_PROJECT_ID = '';
+    process.env.ANALYTICS_VERCEL_TOKEN = '';
+    process.env.ANALYTICS_TEAM_ID = '';
+    const request = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected'));
+    const report = await getReport(7, '');
+    expect(request).not.toHaveBeenCalled();
+    expect(report.issues).toEqual([
+        'Behaviour · Missing ANALYTICS_SUPABASE_URL, ANALYTICS_SUPABASE_SECRET_KEY.',
+        'Enquiries · Missing SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY.',
+        'Observability · Missing ANALYTICS_PROJECT_ID, ANALYTICS_VERCEL_TOKEN, ANALYTICS_TEAM_ID.',
+        'Web Analytics · Missing ANALYTICS_PROJECT_ID, ANALYTICS_VERCEL_TOKEN.',
+    ]);
+    expect(report.totals).toBeNull();
+});
+
+test('today starts at IST midnight and resets the cache at the next midnight', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-01T18:29:59Z'));
+    process.env.ANALYTICS_VERCEL_TOKEN = '';
+    process.env.ANALYTICS_SUPABASE_URL = 'https://analytics.example.org';
+    process.env.ANALYTICS_SUPABASE_SECRET_KEY = 'private-key';
+    const request = jest.spyOn(global, 'fetch').mockImplementation(async () => Response.json({ sessions: 0 }));
+    const report = await getReport(0, '');
+    expect(report).toMatchObject({ from: '2026-09-01', to: '2026-09-01', behaviour: { sessions: 0 } });
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({
+        start_at: '2026-08-31T18:30:00.000Z', end_at: '2026-09-01T18:29:59.000Z', device_filter: null,
+    });
+    clock.mockReturnValue(Date.parse('2026-09-01T18:30:02Z'));
+    expect(await getReport(0, '')).toMatchObject({ from: '2026-09-02', to: '2026-09-02' });
+    expect(request).toHaveBeenCalledTimes(2);
+});
+
+test('reports status codes without sending raw errors or credentials to viewers', async () => {
+    Object.assign(process.env, {
+        ANALYTICS_VERCEL_TOKEN: 'private-token', ANALYTICS_TEAM_ID: 'team_test',
+        ANALYTICS_SUPABASE_URL: 'https://analytics.example.org', ANALYTICS_SUPABASE_SECRET_KEY: 'private-key',
+    });
+    jest.spyOn(global, 'fetch').mockImplementation(async url => {
+        if (String(url).includes('observability')) throw new Error('private-message');
+        return new Response('private-response', { status: String(url).includes('/rpc/') ? 404 : 403 });
+    });
+    const report = await getReport(1, 'tablet');
+    expect(report.issues).toHaveLength(4);
+    expect(report.issues).toContain('Behaviour · HTTP 404. Check the analytics_report function in the analytics project.');
+    expect(report.issues).toContain('Web Analytics · HTTP 403. Check credentials and access permissions.');
+    expect(JSON.stringify(report)).not.toContain('private-');
+});
