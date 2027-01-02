@@ -35,7 +35,7 @@ These keys can bypass row-level security. Never use a publishable key or expose 
 
 Deploy the direct receiver on **uncharted-travel-fe**. Set the two analytics database settings from step 2 and `NEXT_PUBLIC_BEHAVIOUR_ANALYTICS=direct` on that project's Production environment. Confirm the existing `NEXTAUTH_URL` matches the travel website origin, then rebuild. Keep the Vercel API credentials from step 1 on the dashboard. Skip Drain settings and the paid-plan section below.
 
-Direct collection bypasses Vercel custom events. It uses Vercel Functions and Supabase resources within the applicable quotas. Only Vercel supplies website traffic totals. Performance metrics remain in Vercel without a Speed Insights Drain. Function health depends on API permissions and retention. The [Observability limits](https://vercel.com/docs/observability/limits-and-pricing) list a 12-hour retention window for Hobby. A failed Vercel read leaves journey reporting independent.
+Direct collection bypasses Vercel custom events. It uses Vercel Functions and Supabase resources within the applicable quotas. Only Vercel supplies website traffic totals. The dashboard reads p75 LCP, INP and CLS through [Speed Insights metrics](https://vercel.com/docs/speed-insights/accessing-metrics-with-vercel-cli) when the project has access. Existing drained percentiles can fill missing values. No second browser tracker is installed. Vercel checks each project's eligibility and retention separately. [Function metrics](https://vercel.com/docs/cli/metrics#feature-access) for the booking and authentication routes require Observability Plus. They are queried separately so a denial cannot block traffic or performance reads.
 
 ### Optional signed Drains on paid plans
 
@@ -78,3 +78,12 @@ If sign-in works, keep these **uncharted-travel-dashboards** settings unchanged.
 | `DASHBOARD_VIEWER_EMAILS` | Comma-separated list of approved Google email addresses. |
 
 The Google OAuth web client needs the authorized redirect URI `https://uncharted-travel-dashboards.vercel.app/api/auth/callback/google`.
+
+
+## Troubleshoot a signed-in dashboard
+
+- **Enquiries · HTTP 401** means the original booking database rejected the request. In the original project, copy the HTTPS API origin from Connect into `SUPABASE_URL`. Create a server secret under Settings → API Keys and store it in `SUPABASE_SERVICE_ROLE_KEY` in the dashboard. Both must belong to the project containing `public.booking_requests`. Keep `ANALYTICS_SUPABASE_*` unchanged. Never paste keys into the browser or a support message.
+- **Web Analytics · HTTP 404** means the original visits request could not find the resource. For teams the dashboard automatically retries that query with the [Web Analytics metrics API](https://vercel.com/docs/analytics/accessing-metrics-with-vercel-cli). Compare `ANALYTICS_PROJECT_ID` with the travel site's Project ID and `ANALYTICS_TEAM_ID` with the owning team's ID. Use a token scoped to that team. Verify Web Analytics is enabled on the travel site.
+- **Vercel · HTTP 403** means access was denied. Check the team, project and token scope. A denial for function metrics alone is expected without Observability Plus. **HTTP 402** indicates a plan or retention restriction. A successful query with no Speed Insights samples is a separate result. Try a longer period within the available retention window.
+
+Apply environment changes to the dashboard's Production environment and redeploy it. Verify with Today and a completed day. A confirmed zero is displayed as 0, while a missing or failed read stays unavailable.
