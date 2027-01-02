@@ -117,10 +117,13 @@ function VisitorJourneys({ functionPlanLimited, issues, speed, days, device, hea
     }));
     const deviceViews = devices?.reduce((sum, row) => sum + row.value, 0);
     const trekJourneys = journeys?.funnels.reduce((sum, trek) => sum + trek.viewed, 0);
+    const speedRange = speed && 'range' in speed ? speed.range : null;
+    // Do not fill missing rolling-window values with calendar-day percentiles.
+    const drained = speedRange ? null : behaviour?.vitals;
     const vitals = {
-        LCP: speed?.LCP ?? behaviour?.vitals.LCP,
-        INP: speed?.INP ?? behaviour?.vitals.INP,
-        CLS: speed?.CLS ?? behaviour?.vitals.CLS,
+        LCP: speed?.LCP ?? drained?.LCP,
+        INP: speed?.INP ?? drained?.INP,
+        CLS: speed?.CLS ?? drained?.CLS,
     };
     return (
         <main className="min-h-screen bg-slate-950 px-4 pb-24 pt-10 text-white tabular-nums">
@@ -162,6 +165,7 @@ function VisitorJourneys({ functionPlanLimited, issues, speed, days, device, hea
                 </div>
                 <div className={card}>
                     Booking and auth functions · {health ? <>
+                        {health.range && <span className="text-teal-300">Last 29 minutes ending {istTime(health.range.end)} · </span>}
                         {health.total} invocations · {health.errors} server errors ({percent(health.errors, health.total)}) ·
                         p95 duration {health.p95 == null ? '—' : Math.round(health.p95) + ' ms'}
                     </> : functionPlanLimited ? 'Function metrics require Observability Plus.' : 'No Observability data available'}
@@ -224,6 +228,9 @@ function VisitorJourneys({ functionPlanLimited, issues, speed, days, device, hea
                 </>}
                 <div className={card}>Speed Insights · p75 {(['LCP', 'INP', 'CLS'] as const).map(key =>
                     <span className="ml-4 inline-block" key={key}>{key} {vitals[key] == null ? '—' : key === 'CLS' ? vitals[key].toFixed(3) : Math.round(vitals[key]) + ' ms'}</span>)}
+                    {speedRange && <p className="mt-2 text-sm text-teal-300">
+                        Speed Insights only · {days === 0 ? 'Last 24 hours' : 'Last 7 complete days'} · {istTime(speedRange.start)} – {istTime(speedRange.end)}
+                    </p>}
                     {speed && !issues.some(issue => issue.startsWith('Speed Insights')) && Object.values(vitals).every(value => value == null) &&
                         <p className="mt-2 text-sm text-slate-400">No Speed Insights samples for this period and device.</p>}
                 </div>

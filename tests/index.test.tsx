@@ -141,3 +141,15 @@ it('separates counts from losses, shows local times and keeps plan limits out of
     expect(screen.getByText(/11:59:27 IST/)).toBeInTheDocument();
     expect(screen.getByText(/13:40:45 IST/)).toBeInTheDocument();
 });
+
+it('labels a rolling speed window without mixing in daily measurements', () => {
+    const end = '2027-01-02T09:17:55.021Z';
+    render(<Dashboard report={{ ...report, days: 0,
+        health: { total: 4, errors: 0, p95: 400, range: { start: '2027-01-02T08:48:55.021Z', end } },
+        speed: { LCP: null, INP: 90, CLS: 0, range: { start: '2027-01-01T09:17:55.021Z', end } },
+    }} />);
+    expect(screen.getByText(/Last 24 hours/)).toHaveTextContent('1 Jan 2027, 14:47:55 IST – 2 Jan 2027, 14:47:55 IST');
+    expect(screen.getByText(/Last 29 minutes/)).toBeInTheDocument();
+    expect(screen.getByText('LCP —')).toBeInTheDocument();
+    expect(screen.getByText('INP 90 ms')).toBeInTheDocument();
+});
