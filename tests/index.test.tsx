@@ -14,7 +14,7 @@ jest.mock('next-auth/react', () => ({ signIn: jest.fn() }));
 jest.mock('../lib/report', () => ({ getReport: jest.fn() }));
 
 const report: Report = {
-    speed: null, issues: [], totals: { visitors: 8, pageviews: 10 }, sources: null, pages: [], devices: [],
+    functionPlanLimited: false, speed: null, issues: [], totals: { visitors: 8, pageviews: 10 }, sources: null, pages: [], devices: [],
     days: 7, from: '2026-08-01', to: '2026-08-07', device: '', health: null, enquiries: 1,
     behaviour: {
         first_event: '2026-08-01', latest: '2026-08-07', median: 30, mean: 35, timed: 5, sessions: 7,
@@ -126,4 +126,18 @@ it('distinguishes tracked sessions from trek journeys and flags mismatched devic
     expect(screen.getByText(/47 total views and 7 views by device/)).toBeInTheDocument();
     rerender(<Dashboard report={{ ...partial, totals: { visitors: 3, pageviews: 7 } }} />);
     expect(screen.queryByText(/views by device/)).toBeNull();
+});
+
+it('separates counts from losses, shows local times and keeps plan limits out of setup errors', () => {
+    const trek = { ...report.behaviour!.funnels[0], viewed: 1, seen: 1, clicked: 1, opened: 1, started: 0, sent: 0, confirmed: 0 };
+    render(<Dashboard report={{ ...report, functionPlanLimited: true, behaviour: {
+        ...report.behaviour!, first_event: '2027-01-02T06:29:27.447+00:00', latest: '2027-01-02T08:10:45.021+00:00',
+        login: [0, 0, 0, 0], funnels: [trek],
+    } }} />);
+    expect(screen.getByText('Form started').parentElement).toHaveTextContent('0 · 1 dropped off (100.0%)');
+    expect(screen.getByText('Request button seen').parentElement).not.toHaveTextContent('dropped off');
+    expect(screen.getByText(/Function metrics require Observability Plus/)).toBeInTheDocument();
+    expect(screen.queryByText(/Some data sources are unavailable/)).toBeNull();
+    expect(screen.getByText(/11:59:27 IST/)).toBeInTheDocument();
+    expect(screen.getByText(/13:40:45 IST/)).toBeInTheDocument();
 });

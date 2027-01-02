@@ -60,6 +60,9 @@ function ShareView({ path }: { path: string }) {
 }
 
 const seconds = (value?: number | null) => value == null ? '—' : Math.round(value) + 's';
+const istTime = (value: string) => new Date(value).toLocaleString('en-GB', {
+    timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'medium',
+}) + ' IST';
 const percent = (n: number, d: number) => d ? (n / d * 100).toFixed(1) + '%' : '—';
 const card = 'rounded-xl border border-slate-700 bg-slate-900 p-5';
 const heading = 'text-lg font-semibold mb-4';
@@ -81,8 +84,8 @@ function Bars({ title, rows, funnel = false }: {
                         <div className="flex items-baseline justify-between gap-3 text-sm">
                             <span className="break-all">{label}</span>
                             <span className="shrink-0">{value.toLocaleString('en-US')}
-                                {funnel && previous > 0 && <span className="ml-3 text-amber-300">
-                                    {previous - value} lost · {percent(previous - value, previous)}
+                                {funnel && previous > value && <span className="text-amber-300">
+                                    {' · '}{previous - value} dropped off ({percent(previous - value, previous)})
                                 </span>}
                             </span>
                         </div>
@@ -101,7 +104,7 @@ const labels = ['Trek viewed', 'Request button seen', 'Clicked', 'Form opened', 
 const rank = (counts: Record<string, number>) => Object.entries(counts)
     .sort((a, b) => b[1] - a[1]).map(([key, value]) => ({ label: key.replaceAll('_', ' '), value }));
 
-function VisitorJourneys({ issues, speed, days, device, health, totals, sources, pages, devices, enquiries, behaviour, from, to }: Report) {
+function VisitorJourneys({ functionPlanLimited, issues, speed, days, device, health, totals, sources, pages, devices, enquiries, behaviour, from, to }: Report) {
     const router = useRouter();
     const { trek } = reportFilters(router.query);
     const journeys = behaviour?.sessions ? behaviour : null;
@@ -142,7 +145,8 @@ function VisitorJourneys({ issues, speed, days, device, health, totals, sources,
                     <ul className="my-3 list-inside list-disc space-y-1 text-sm">
                         {issues.map(issue => <li key={issue}>{issue}</li>)}
                     </ul>
-                    <p className="text-sm text-slate-300">After changing environment variables in the dashboard project, redeploy it for changes to take effect.</p>
+                    {issues.some(issue => /Missing |HTTP 40[13]|SUPABASE_/.test(issue)) &&
+                        <p className="text-sm text-slate-300">Redeploy the dashboard after changing its environment variables.</p>}
                 </section>}
                 <p className="text-sm text-slate-400">Site-wide · Vercel counts visitors across all pages and devices. Enquiries are requests saved in Supabase. A dash means unavailable.</p>
                 <div className="grid gap-4 sm:grid-cols-3">
@@ -160,7 +164,7 @@ function VisitorJourneys({ issues, speed, days, device, health, totals, sources,
                     Booking and auth functions · {health ? <>
                         {health.total} invocations · {health.errors} server errors ({percent(health.errors, health.total)}) ·
                         p95 duration {health.p95 == null ? '—' : Math.round(health.p95) + ' ms'}
-                    </> : 'No Observability data available'}
+                    </> : functionPlanLimited ? 'Function metrics require Observability Plus.' : 'No Observability data available'}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-4">
                     <h2 className="text-2xl font-semibold">Behaviour and performance</h2>
@@ -181,7 +185,7 @@ function VisitorJourneys({ issues, speed, days, device, health, totals, sources,
                 </section>}
                 {journeys && !journeys.first_event && <p>No custom milestones received. Funnel results are unavailable.</p>}
                 {journeys?.first_event && <>
-                    <p className="text-sm text-slate-400">First custom observation in range · {journeys.first_event}. Partial coverage can overstate drop-off.</p>
+                    <p className="text-sm text-slate-400">First custom observation in range · {istTime(journeys.first_event)}. Partial coverage can overstate drop-off.</p>
                     <p className="text-slate-300">Active time · median {seconds(journeys.median)} · mean {seconds(journeys.mean)} · measured in {journeys.timed} of {journeys.sessions} sessions</p>
                     <div className="grid gap-4 lg:grid-cols-2">
                         <div className="space-y-3">
@@ -220,10 +224,10 @@ function VisitorJourneys({ issues, speed, days, device, health, totals, sources,
                 </>}
                 <div className={card}>Speed Insights · p75 {(['LCP', 'INP', 'CLS'] as const).map(key =>
                     <span className="ml-4 inline-block" key={key}>{key} {vitals[key] == null ? '—' : key === 'CLS' ? vitals[key].toFixed(3) : Math.round(vitals[key]) + ' ms'}</span>)}
-                    {speed && Object.values(vitals).every(value => value == null) &&
+                    {speed && !issues.some(issue => issue.startsWith('Speed Insights')) && Object.values(vitals).every(value => value == null) &&
                         <p className="mt-2 text-sm text-slate-400">No Speed Insights samples for this period and device.</p>}
                 </div>
-                {behaviour?.latest && <p className="text-xs text-slate-400">Latest observation in range · {behaviour.latest}</p>}
+                {behaviour?.latest && <p className="text-xs text-slate-400">Latest observation in range · {istTime(behaviour.latest)}</p>}
             </div>
         </main>
     );
