@@ -189,7 +189,8 @@ test('labels plan limits separately from rejected tokens and keeps a confirmed z
     });
     const report = await getReport(0, 'tablet');
     expect(report.issues.join(' ')).toMatch(/Speed Insights · HTTP 402.*project plan/);
-    expect(report.issues.join(' ')).toMatch(/Observability · HTTP 402.*Observability Plus/);
+    expect(report.functionPlanLimited).toBe(true);
+    expect(report.issues.join(' ')).not.toContain('Observability');
     expect(report).toMatchObject({ speed: null, enquiries: 0, totals: { visitors: 0, pageviews: 0 } });
 });
 
@@ -226,4 +227,32 @@ test('Today gets unique visitors and views from the same production window as ev
             since: '2026-08-31T18:30:00.000Z', until: '2026-09-01T08:29:59.999Z',
         });
     }
+});
+
+test('retries a rejected speed combination individually, with the same date range and device', async () => {
+    Object.assign(process.env, { ANALYTICS_VERCEL_TOKEN: 'token', ANALYTICS_TEAM_ID: 'team_travel' });
+    const requests: Array<{ filter: string; timeRange: object }> = [];
+    jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+        if (!String(url).includes('/metrics')) return Response.json({ data: [] });
+        const query = JSON.parse(String(options?.body));
+        if (query.metrics.total) return new Response(null, { status: 402 });
+        requests.push(query);
+        if (query.metrics.lcp) return new Response(null, { status: 400 });
+        if (query.metrics.value.metric === 'vercel.speed_insights.inp_ms') {
+            return Response.json({ error: { message: 'sensitive', issues: [{ path: 'metrics.private', message: 'secret' }] } }, { status: 400 });
+        }
+        return Response.json({ summary: [{ values: {
+            value: query.metrics.value.metric === 'vercel.speed_insights.cls' ? 0 : 1200,
+        } }] });
+    });
+    const report = await getReport(7, 'tablet');
+    expect(report.speed).toEqual({ LCP: 1200, INP: null, CLS: 0 });
+    expect(report.functionPlanLimited).toBe(true);
+    expect(requests).toHaveLength(4);
+    for (const request of requests) {
+        expect(request.timeRange).toEqual(requests[0].timeRange);
+        expect(request.filter).toBe('environment:production AND deviceType:tablet');
+    }
+    expect(report.issues.join(' ')).toMatch(/Speed Insights · INP · HTTP 400/);
+    expect(JSON.stringify(report)).not.toMatch(/sensitive|private|secret/);
 });

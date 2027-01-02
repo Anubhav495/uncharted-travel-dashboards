@@ -43,6 +43,16 @@ const breakdown = z.object({ data: z.array(z.object({
 
 // Only these locally authored messages may reach an approved viewer.
 class ReportIssue extends Error {}
+class QueryRejected extends ReportIssue {}
+
+async function queryRejection(response: Response) {
+    // Keep provider messages, dynamic field names, IDs and values off the report.
+    const body = await response.json().catch(() => null);
+    const path = body?.error?.issues?.[0]?.path;
+    const field = typeof path === 'string' ? path.split('.')[0] : '';
+    const target = ['scope', 'metrics', 'timeRange', 'filter'].includes(field) ? ' field ' + field : '';
+    return new QueryRejected(`HTTP ${response.status}. Vercel rejected the metrics query${target}.`);
+}
 
 function requireSettings(...names: string[]) {
     const missing = names.filter(name => !process.env[name]?.trim());
@@ -100,6 +110,7 @@ const ist = 330 * 60_000;
 
 async function loadReport(days: number, device: string, start: number, end: number) {
     const issues = new Set<string>();
+    let functionPlanLimited = false;
     async function optional<T>(source: string, read: () => Promise<T>): Promise<T | null> {
         try {
             return await read();
@@ -134,7 +145,12 @@ async function loadReport(days: number, device: string, start: number, end: numb
                 }),
             }),
         });
-        if (options.functions && (response.status === 402 || response.status === 403)) {
+        if (response.status === 400 || response.status === 422) throw await queryRejection(response);
+        if (options.functions && response.status === 402) {
+            functionPlanLimited = true;
+            return [];
+        }
+        if (options.functions && response.status === 403) {
             throw new ReportIssue(`HTTP ${response.status}. Function metrics require Observability Plus and team access.`);
         }
         if (response.status === 402) {
@@ -192,13 +208,27 @@ async function loadReport(days: number, device: string, start: number, end: numb
     }
 
     async function speedInsights() {
-        const rows = await metrics({
+        const definitions = {
             lcp: { metric: 'vercel.speed_insights.lcp_ms', aggregation: 'p75' },
             inp: { metric: 'vercel.speed_insights.inp_ms', aggregation: 'p75' },
             cls: { metric: 'vercel.speed_insights.cls', aggregation: 'p75' },
-        }, { filter: device ? 'deviceType:' + device : undefined });
-        const values = rows[0]?.values;
-        return { LCP: values?.lcp ?? null, INP: values?.inp ?? null, CLS: values?.cls ?? null };
+        };
+        const options = { filter: device ? 'deviceType:' + device : undefined };
+        try {
+            const [row] = await metrics(definitions, options);
+            return { LCP: row?.values.lcp ?? null, INP: row?.values.inp ?? null, CLS: row?.values.cls ?? null };
+        } catch (error) {
+            // Only split rejected combinations. Never retry auth, plan, quota or network errors.
+            if (!(error instanceof QueryRejected)) throw error;
+        }
+
+        const single = (key: keyof typeof definitions) => optional('Speed Insights · ' + key.toUpperCase(), async () => {
+            const [row] = await metrics({ value: definitions[key] }, options);
+            return { value: row?.values.value ?? null };
+        });
+        const [lcp, inp, cls] = await Promise.all([single('lcp'), single('inp'), single('cls')]);
+        if (!lcp && !inp && !cls) return null;
+        return { LCP: lcp?.value ?? null, INP: inp?.value ?? null, CLS: cls?.value ?? null };
     }
     const [health, totals, sources, pages, devices, enquiries, behaviour, speed] = await Promise.all([
         optional('Observability', apiHealth),
@@ -226,7 +256,7 @@ async function loadReport(days: number, device: string, start: number, end: numb
         }),
         optional('Speed Insights', speedInsights),
     ]);
-    return { speed, issues: [...issues].sort(), health, totals, sources, pages, devices, enquiries, behaviour, days, device,
+    return { functionPlanLimited, speed, issues: [...issues].sort(), health, totals, sources, pages, devices, enquiries, behaviour, days, device,
         from: new Date(start + ist).toISOString().slice(0, 10),
         to: new Date(end + ist - 1).toISOString().slice(0, 10) };
 }
