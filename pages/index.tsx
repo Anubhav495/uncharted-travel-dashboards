@@ -101,7 +101,7 @@ const labels = ['Trek viewed', 'Request button seen', 'Clicked', 'Form opened', 
 const rank = (counts: Record<string, number>) => Object.entries(counts)
     .sort((a, b) => b[1] - a[1]).map(([key, value]) => ({ label: key.replaceAll('_', ' '), value }));
 
-function VisitorJourneys({ issues, days, device, health, totals, sources, pages, devices, enquiries, behaviour, from, to }: Report) {
+function VisitorJourneys({ issues, speed, days, device, health, totals, sources, pages, devices, enquiries, behaviour, from, to }: Report) {
     const router = useRouter();
     const { trek } = reportFilters(router.query);
     const journeys = behaviour?.sessions ? behaviour : null;
@@ -112,7 +112,11 @@ function VisitorJourneys({ issues, days, device, health, totals, sources, pages,
     const funnel = stages.map((key, i) => ({
         label: labels[i], value: selected?.reduce((sum, f) => sum + f[key], 0) ?? 0,
     }));
-    const vitals = behaviour?.vitals;
+    const vitals = {
+        LCP: speed?.LCP ?? behaviour?.vitals.LCP,
+        INP: speed?.INP ?? behaviour?.vitals.INP,
+        CLS: speed?.CLS ?? behaviour?.vitals.CLS,
+    };
     return (
         <main className="min-h-screen bg-slate-950 px-4 pb-24 pt-10 text-white tabular-nums">
             <Head><title>Analytics · Uncharted Travel</title><meta name="robots" content="noindex,nofollow" /></Head>
@@ -204,7 +208,10 @@ function VisitorJourneys({ issues, days, device, health, totals, sources, pages,
                     <p className="text-sm text-slate-400">Journeys use observed page views and a 30-minute inactivity limit. Daily identifier resets and missing events can split visits. An exit or missing return does not prove abandonment.</p>
                 </>}
                 <div className={card}>Speed Insights · p75 {(['LCP', 'INP', 'CLS'] as const).map(key =>
-                    <span className="ml-4 inline-block" key={key}>{key} {vitals?.[key] == null ? '—' : key === 'CLS' ? vitals[key].toFixed(3) : Math.round(vitals[key]) + ' ms'}</span>)}</div>
+                    <span className="ml-4 inline-block" key={key}>{key} {vitals[key] == null ? '—' : key === 'CLS' ? vitals[key].toFixed(3) : Math.round(vitals[key]) + ' ms'}</span>)}
+                    {speed && Object.values(vitals).every(value => value == null) &&
+                        <p className="mt-2 text-sm text-slate-400">No Speed Insights samples for this period and device.</p>}
+                </div>
                 {behaviour?.latest && <p className="text-xs text-slate-400">Latest observation in range · {behaviour.latest}</p>}
             </div>
         </main>

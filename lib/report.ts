@@ -26,6 +26,12 @@ interface Behaviour {
     vitals: Record<string, number>;
 }
 
+type Group = 'referrerHostname' | 'requestPath' | 'deviceType';
+
+const summary = z.object({ summary: z.array(z.object({
+    dimensions: z.record(z.string(), z.string().nullable()).optional(),
+    values: z.record(z.string(), z.number().nullable()),
+})) });
 const traffic = z.object({ data: z.object({ visitors: z.number(), pageviews: z.number() }) });
 const breakdown = z.object({ data: z.array(z.object({
     referrerHostname: z.string().nullish(),
@@ -60,6 +66,10 @@ async function supabase(endpoint: 'rpc/analytics_report' | `booking_requests?${s
     if (!URL.canParse(url) || new URL(url).protocol !== 'https:') {
         throw new ReportIssue('Use the HTTPS project URL for ' + urlName + '.');
     }
+    if (new URL(url).hostname === 'supabase.com' || new URL(url).hostname === 'app.supabase.com') {
+        throw new ReportIssue('Use the project API origin from Connect for ' + urlName + '.');
+    }
+    if (key.startsWith('sb_publishable_')) throw new ReportIssue('Use a server secret for ' + keyName + '.');
     const target = new URL('/rest/v1/' + endpoint, url);
     const travelUrl = process.env.SUPABASE_URL;
     if (analytics && (key === process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
@@ -77,6 +87,9 @@ async function supabase(endpoint: 'rpc/analytics_report' | `booking_requests?${s
         redirect: 'error',
         signal: AbortSignal.timeout(6000),
     });
+    if (!analytics && response.status === 401) {
+        throw new ReportIssue('HTTP 401. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY from the same original booking project. Use a server secret or service_role key.');
+    }
     checkResponse(response, analytics ? 'the analytics_report function in the analytics project' : 'the booking_requests table in the travel project');
     return response;
 }
@@ -100,7 +113,40 @@ async function loadReport(days: number, device: string, start: number, end: numb
     }
     const since = new Date(start).toISOString();
     const until = new Date(end).toISOString();
-    async function vercel(by?: 'referrerHostname' | 'requestPath' | 'deviceType') {
+    // Keep each product in its own query. Function metrics require different permissions.
+    async function metrics(definitions: Record<string, object>, options: { filter?: string; group?: Group; functions?: boolean } = {}) {
+        const [projectId, token, teamId] = requireSettings('ANALYTICS_PROJECT_ID', 'ANALYTICS_VERCEL_TOKEN', 'ANALYTICS_TEAM_ID');
+        const url = new URL('https://api.vercel.com/v1/observability/metrics');
+        url.searchParams.set('teamId', teamId);
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(5000),
+            body: JSON.stringify({
+                scope: { ownerId: teamId, projectIds: [projectId] },
+                timeRange: { start: since, end: until },
+                filter: 'environment:production' + (options.filter ? ' AND ' + options.filter : ''),
+                metrics: definitions,
+                ...(options.group && {
+                    groupBy: [options.group], rowLimit: 10,
+                    orderBy: [{ metric: 'pageviews', direction: 'desc' }],
+                }),
+            }),
+        });
+        if (options.functions && (response.status === 402 || response.status === 403)) {
+            throw new ReportIssue(`HTTP ${response.status}. Function metrics require Observability Plus and team access.`);
+        }
+        if (response.status === 402) {
+            throw new ReportIssue('HTTP 402. The project plan does not cover this metric or date range. Try a shorter period.');
+        }
+        if (response.status === 403) {
+            throw new ReportIssue('HTTP 403. Verify the travel project and team IDs and the Vercel token’s team access.');
+        }
+        checkResponse(response, 'the travel project and team IDs');
+        return summary.parse(await response.json()).summary;
+    }
+
+    async function vercel(by?: Group) {
         const [projectId, token] = requireSettings('ANALYTICS_PROJECT_ID', 'ANALYTICS_VERCEL_TOKEN');
         const teamId = process.env.ANALYTICS_TEAM_ID?.trim();
         const url = new URL('https://api.vercel.com/v1/query/web-analytics/visits/' + (by ? 'aggregate' : 'count'));
@@ -113,40 +159,45 @@ async function loadReport(days: number, device: string, start: number, end: numb
             headers: { Authorization: 'Bearer ' + token },
             signal: AbortSignal.timeout(5000),
         });
+        // Some projects return 404 on visits. Use the same Vercel dataset, never sum both.
+        if (response.status === 404 && teamId) {
+            const metric = 'vercel.analytics.page_view.count';
+            const rows = await metrics({
+                pageviews: { metric, aggregation: 'count' },
+                ...(!by && { visitors: { metric, aggregation: 'unique', dimensions: ['visitorId'] } }),
+            }, { group: by });
+            if (!by) return { data: rows[0]?.values };
+            return { data: rows.map(row => ({ [by]: row.dimensions?.[by], pageviews: row.values.pageviews })) };
+        }
         checkResponse(response, 'the travel project and team IDs');
         return response.json();
     }
-    const group = (key: 'referrerHostname' | 'requestPath' | 'deviceType') => optional('Web Analytics', async () =>
+    const group = (key: Group) => optional('Web Analytics', async () =>
         breakdown.parse(await vercel(key)).data.map(row => ({
             label: row[key] || (key === 'referrerHostname' ? 'Direct / unknown' : 'Other'),
             value: row.pageviews,
         })));
 
     async function apiHealth() {
-        const [projectId, token, teamId] = requireSettings('ANALYTICS_PROJECT_ID', 'ANALYTICS_VERCEL_TOKEN', 'ANALYTICS_TEAM_ID');
-        const url = new URL('https://api.vercel.com/v1/observability/metrics');
-        url.searchParams.set('teamId', teamId);
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-            signal: AbortSignal.timeout(5000),
-            body: JSON.stringify({
-                scope: { ownerId: teamId, projectIds: [projectId] },
-                timeRange: { start: since, end: until },
-                filter: 'environment:production AND requestPath:(/api/submitBooking OR /api/auth/*)',
-                metrics: {
-                    total: { metric: 'vercel.function_invocation.count', aggregation: 'count' },
-                    errors: { metric: 'vercel.function_invocation.count', aggregation: 'count', filter: 'httpStatus >= 500' },
-                    p95: { metric: 'vercel.function_invocation.function_duration_ms', aggregation: 'p95' },
-                },
-            }),
-        });
-        checkResponse(response, 'the travel project and team IDs');
+        const rows = await metrics({
+            total: { metric: 'vercel.function_invocation.count', aggregation: 'count' },
+            errors: { metric: 'vercel.function_invocation.count', aggregation: 'count', filter: 'httpStatus >= 500' },
+            p95: { metric: 'vercel.function_invocation.function_duration_ms', aggregation: 'p95' },
+        }, { filter: 'requestPath:(/api/submitBooking OR /api/auth/*)', functions: true });
         const values = z.object({ total: z.number(), errors: z.number(), p95: z.number().nullable() });
-        const { summary } = z.object({ summary: z.array(z.object({ values })) }).parse(await response.json());
-        return summary[0]?.values ?? null;
+        return rows.length ? values.parse(rows[0].values) : null;
     }
-    const [health, totals, sources, pages, devices, enquiries, behaviour] = await Promise.all([
+
+    async function speedInsights() {
+        const rows = await metrics({
+            lcp: { metric: 'vercel.speed_insights.lcp_ms', aggregation: 'p75' },
+            inp: { metric: 'vercel.speed_insights.inp_ms', aggregation: 'p75' },
+            cls: { metric: 'vercel.speed_insights.cls', aggregation: 'p75' },
+        }, { filter: device ? 'deviceType:' + device : undefined });
+        const values = rows[0]?.values;
+        return { LCP: values?.lcp ?? null, INP: values?.inp ?? null, CLS: values?.cls ?? null };
+    }
+    const [health, totals, sources, pages, devices, enquiries, behaviour, speed] = await Promise.all([
         optional('Observability', apiHealth),
         optional('Web Analytics', async () => traffic.parse(await vercel()).data),
         group('referrerHostname'), group('requestPath'), group('deviceType'),
@@ -167,8 +218,9 @@ async function loadReport(days: number, device: string, start: number, end: numb
             });
             return await response.json() as Behaviour;
         }),
+        optional('Speed Insights', speedInsights),
     ]);
-    return { issues: [...issues].sort(), health, totals, sources, pages, devices, enquiries, behaviour, days, device,
+    return { speed, issues: [...issues].sort(), health, totals, sources, pages, devices, enquiries, behaviour, days, device,
         from: new Date(start + ist).toISOString().slice(0, 10),
         to: new Date(end + ist - 1).toISOString().slice(0, 10) };
 }
