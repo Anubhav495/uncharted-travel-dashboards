@@ -256,3 +256,80 @@ test('retries a rejected speed combination individually, with the same date rang
     expect(report.issues.join(' ')).toMatch(/Speed Insights · INP · HTTP 400/);
     expect(JSON.stringify(report)).not.toMatch(/sensitive|private|secret/);
 });
+
+test.each([0, 1, 7, 28])('changes only rejected product windows for days=%i', async days => {
+    // Use a separate report cache for each scenario.
+    jest.resetModules();
+    const { getReport: read } = await import('../lib/report');
+    const now = '2027-01-02T09:17:55.021Z';
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(now));
+    Object.assign(process.env, {
+        ANALYTICS_VERCEL_TOKEN: 'token', ANALYTICS_TEAM_ID: 'team_travel',
+        ANALYTICS_SUPABASE_URL: 'https://analytics.example.org', ANALYTICS_SUPABASE_SECRET_KEY: 'analytics-key',
+    });
+    const windows: Record<string, { start: string; end: string }[]> = { speed: [], health: [], behaviour: [] };
+    jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+        if (String(url).includes('/visits/')) return Response.json({ data: [] });
+        const body = JSON.parse(String(options?.body));
+        if (String(url).includes('/rpc/')) {
+            windows.behaviour.push({ start: body.start_at, end: body.end_at });
+            return Response.json({ sessions: 0 });
+        }
+        if (body.metrics.total) {
+            windows.health.push(body.timeRange);
+            if (windows.health.length === 1) return new Response(null, { status: 402 });
+            return Response.json({ summary: [{ values: { total: 10, errors: 0, p95: 300 } }] });
+        }
+        windows.speed.push(body.timeRange);
+        if (windows.speed.length === 1) return Response.json({
+            error: { issues: [{ path: 'timeRange.start', message: 'private detail' }] },
+        }, { status: 400 });
+        return Response.json({ summary: [{ values: { lcp: 1800, inp: 140, cls: 0.013 } }] });
+    });
+    const report = await read(days, 'mobile');
+    const end = days === 0 ? now : '2027-01-01T18:30:00.000Z';
+    const start = new Date(Date.parse('2027-01-01T18:30:00.000Z') - days * 86400000).toISOString();
+    expect(windows.behaviour).toEqual([{ start, end }]);
+    expect(windows.speed[0]).toEqual({ start, end });
+    expect(windows.health[0]).toEqual({ start, end });
+    if (days === 0 || days === 28) {
+        const range = { start: days === 0 ? '2027-01-01T09:17:55.021Z' : '2026-12-25T18:30:00.000Z', end };
+        expect(windows.speed).toEqual([{ start, end }, range]);
+        expect(report.speed).toMatchObject({ LCP: 1800, INP: 140, CLS: 0.013, range });
+    } else {
+        expect(windows.speed).toHaveLength(1);
+        expect(report.issues.filter(s => s.startsWith('Speed Insights'))).toHaveLength(1);
+    }
+    if (days === 0) {
+        expect(report.health).toMatchObject({ total: 10, range: { start: '2027-01-02T08:48:55.021Z', end } });
+        expect(report.functionPlanLimited).toBe(false);
+    } else {
+        expect(windows.health).toHaveLength(1);
+        expect(report.functionPlanLimited).toBe(true);
+    }
+    expect(JSON.stringify(report)).not.toContain('private detail');
+});
+
+test('handles a shared time error after the provider rejects a metric combination', async () => {
+    jest.resetModules();
+    const { getReport: read } = await import('../lib/report');
+    const now = Date.parse('2027-01-02T09:17:55.021Z');
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    Object.assign(process.env, { ANALYTICS_VERCEL_TOKEN: 'token', ANALYTICS_TEAM_ID: 'team_travel' });
+    const windows: number[] = [];
+    jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+        if (!String(url).includes('/metrics')) return Response.json({ data: [] });
+        const body = JSON.parse(String(options?.body));
+        if (body.metrics.total) return Response.json({ summary: [] });
+        const duration = now - Date.parse(body.timeRange.start);
+        windows.push(duration);
+        if (duration === 86400000) return Response.json({ summary: [{ values: { lcp: 1350, inp: 91, cls: 0 } }] });
+        const path = body.metrics.lcp ? 'metrics' : 'timeRange';
+        return Response.json({ error: { issues: [{ path }] } }, { status: 400 });
+    });
+    const report = await read(0, '');
+    expect(report.speed).toMatchObject({ LCP: 1350, INP: 91, CLS: 0 });
+    expect(report.issues.join(' ')).not.toContain('Speed Insights');
+    expect(windows).toHaveLength(5);
+    expect(windows[4]).toBe(86400000);
+});
