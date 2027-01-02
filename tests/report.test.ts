@@ -16,9 +16,12 @@ test('returns only aggregates, isolates unavailable sources and caches a report'
     process.env.ANALYTICS_VERCEL_TOKEN = 'private-token';
     process.env.ANALYTICS_TEAM_ID = 'team_test';
     const request = jest.spyOn(global, 'fetch').mockImplementation(async url => {
+        if (String(url).includes('by=environment')) {
+            return Response.json({ data: [{ environment: 'production', visitors: 9, pageviews: 17, extra: 'private' }] });
+        }
         if (String(url).includes('aggregate')) return new Response(null, { status: 403 });
         if (String(url).includes('observability')) return Response.json({ summary: [{ values: { total: 10, errors: 1, p95: 30 } }] });
-        return Response.json({ data: { visitors: 9, pageviews: 17, extra: 'private' } });
+        throw new Error('unexpected request');
     });
     const report = await getReport(1, '');
     expect(report).toMatchObject({ totals: { visitors: 9, pageviews: 17 }, sources: null, health: { errors: 1 },
@@ -182,10 +185,45 @@ test('labels plan limits separately from rejected tokens and keeps a confirmed z
         if (options?.method === 'HEAD') return new Response(null, { headers: { 'content-range': '*/0' } });
         if (String(url).includes('/metrics')) return new Response(null, { status: 402 });
         if (String(url).includes('aggregate')) return Response.json({ data: [] });
-        return Response.json({ data: { visitors: 0, pageviews: 0 } });
+        throw new Error('unexpected request');
     });
     const report = await getReport(0, 'tablet');
     expect(report.issues.join(' ')).toMatch(/Speed Insights · HTTP 402.*project plan/);
     expect(report.issues.join(' ')).toMatch(/Observability · HTTP 402.*Observability Plus/);
     expect(report).toMatchObject({ speed: null, enquiries: 0, totals: { visitors: 0, pageviews: 0 } });
+});
+
+test('Today gets unique visitors and views from the same production window as every breakdown', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-01T08:30:00.000Z'));
+    process.env.ANALYTICS_VERCEL_TOKEN = 'token';
+    process.env.ANALYTICS_TEAM_ID = 'team_travel';
+    const rows: Record<string, object[]> = {
+        environment: [{ environment: 'production', visitors: 1, pageviews: 7 }],
+        referrerHostname: [{ referrerHostname: null, visitors: 1, pageviews: 7 }],
+        deviceType: [{ deviceType: 'desktop', visitors: 1, pageviews: 7 }],
+        requestPath: ['/', '/dashboard', '/destinations', '/destinations/har-ki-dun-trek',
+            '/destinations/har-ki-dun-trek/gallery'].map((requestPath, i) =>
+            ({ requestPath, visitors: 1, pageviews: i === 3 ? 3 : 1 })),
+    };
+    const requests: URL[] = [];
+    jest.spyOn(global, 'fetch').mockImplementation(async input => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith('/metrics')) return Response.json({ summary: [] });
+        requests.push(url);
+        if (url.pathname.endsWith('/count')) return Response.json({ data: { visitors: 8, pageviews: 47 } });
+        return Response.json({ data: rows[url.searchParams.get('by')!] });
+    });
+    const report = await getReport(0, 'desktop');
+    expect(report.totals).toEqual({ visitors: 1, pageviews: 7 });
+    for (const breakdown of [report.sources, report.devices, report.pages]) {
+        expect(breakdown?.reduce((sum, row) => sum + row.value, 0)).toBe(7);
+    }
+    expect(requests).toHaveLength(4);
+    for (const url of requests) {
+        expect(url.pathname).toBe('/v1/query/web-analytics/visits/aggregate');
+        expect(Object.fromEntries(url.searchParams)).toMatchObject({
+            projectId: 'project', teamId: 'team_travel', filter: "environment eq 'production'",
+            since: '2026-08-31T18:30:00.000Z', until: '2026-09-01T08:29:59.999Z',
+        });
+    }
 });
