@@ -25,7 +25,7 @@ test('returns only aggregates, isolates unavailable sources and caches a report'
         device: '', days: 1, enquiries: null, behaviour: null });
     expect(JSON.stringify(report)).not.toContain('private');
     await getReport(1, '');
-    expect(request).toHaveBeenCalledTimes(5);
+    expect(request).toHaveBeenCalledTimes(6);
 });
 
 test('requests only an enquiry count and the aggregate reporting RPC', async () => {
@@ -80,6 +80,7 @@ test('sign-in alone reports missing variable names and never requests data', asy
         'Behaviour · Missing ANALYTICS_SUPABASE_URL, ANALYTICS_SUPABASE_SECRET_KEY.',
         'Enquiries · Missing SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY.',
         'Observability · Missing ANALYTICS_PROJECT_ID, ANALYTICS_VERCEL_TOKEN, ANALYTICS_TEAM_ID.',
+        'Speed Insights · Missing ANALYTICS_PROJECT_ID, ANALYTICS_VERCEL_TOKEN, ANALYTICS_TEAM_ID.',
         'Web Analytics · Missing ANALYTICS_PROJECT_ID, ANALYTICS_VERCEL_TOKEN.',
     ]);
     expect(report.totals).toBeNull();
@@ -111,8 +112,80 @@ test('reports status codes without sending raw errors or credentials to viewers'
         return new Response('private-response', { status: String(url).includes('/rpc/') ? 404 : 403 });
     });
     const report = await getReport(1, 'tablet');
-    expect(report.issues).toHaveLength(4);
+    expect(report.issues).toHaveLength(5);
     expect(report.issues).toContain('Behaviour · HTTP 404. Check the analytics_report function in the analytics project.');
     expect(report.issues).toContain('Web Analytics · HTTP 403. Check credentials and access permissions.');
     expect(JSON.stringify(report)).not.toContain('private-');
+});
+
+test('Today can read team traffic and speed independently of function and booking access', async () => {
+    Object.assign(process.env, {
+        ANALYTICS_VERCEL_TOKEN: 'private-token', ANALYTICS_TEAM_ID: 'team_travel',
+        SUPABASE_URL: 'https://bookings.example.org', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_private',
+    });
+    const request = jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+        if (options?.method === 'HEAD') return new Response(null, { status: 401 });
+        if (String(url).includes('/visits/')) return new Response(null, { status: 404 });
+        const { metrics, groupBy } = JSON.parse(String(options?.body));
+        if (metrics.total) return new Response('private', { status: 403 });
+        if (metrics.lcp) return Response.json({ summary: [{ values: { lcp: 1900, inp: null, cls: 0 } }] });
+        if (!groupBy) return Response.json({ summary: [{ values: { visitors: 9, pageviews: 20, extra: 12345 } }] });
+        const labels: Record<string, string | null> = { deviceType: 'mobile', requestPath: '/about', referrerHostname: null };
+        return Response.json({ summary: [{ dimensions: { [groupBy[0]]: labels[groupBy[0]] }, values: { pageviews: 10 } }] });
+    });
+    const report = await getReport(0, 'mobile');
+    expect(report).toMatchObject({
+        health: null, enquiries: null, totals: { visitors: 9, pageviews: 20 },
+        sources: [{ label: 'Direct / unknown', value: 10 }], devices: [{ label: 'mobile', value: 10 }],
+        pages: [{ label: '/about', value: 10 }], speed: { LCP: 1900, INP: null, CLS: 0 },
+    });
+    expect(report.issues).toEqual(expect.arrayContaining([
+        expect.stringMatching(/Enquiries · HTTP 401.*original booking project/),
+        expect.stringMatching(/Observability · HTTP 403.*Observability Plus/),
+    ]));
+    expect(report.issues.join(' ')).not.toMatch(/Web Analytics|Speed Insights/);
+    expect(JSON.stringify(report)).not.toMatch(/private|extra/);
+    const queries = request.mock.calls.filter(([url]) => String(url).includes('/metrics'))
+        .map(([, options]) => JSON.parse(String(options?.body)));
+    expect(queries.find(q => q.metrics.lcp)).toMatchObject({
+        scope: { ownerId: 'team_travel', projectIds: ['project'] },
+        filter: 'environment:production AND deviceType:mobile',
+        metrics: { lcp: { metric: 'vercel.speed_insights.lcp_ms', aggregation: 'p75' } },
+    });
+    expect(queries.find(q => q.metrics.visitors)).toMatchObject({
+        filter: 'environment:production',
+        metrics: { visitors: { metric: 'vercel.analytics.page_view.count', aggregation: 'unique', dimensions: ['visitorId'] } },
+    });
+    const [, booking] = request.mock.calls.find(([, options]) => options?.method === 'HEAD')!;
+    expect(booking?.headers).toMatchObject({ apikey: 'sb_secret_private', Prefer: 'count=exact' });
+    expect(booking?.headers).not.toHaveProperty('Authorization');
+});
+
+test('an invalid booking configuration does not send a secret to the Supabase console', async () => {
+    Object.assign(process.env, {
+        ANALYTICS_VERCEL_TOKEN: '', SUPABASE_URL: 'https://supabase.com/dashboard/project/private',
+        SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_private',
+    });
+    const request = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected'));
+    const report = await getReport(7, 'mobile');
+    expect(request).not.toHaveBeenCalled();
+    expect(report.issues.join(' ')).toMatch(/project API origin/);
+    expect(JSON.stringify(report)).not.toContain('private');
+});
+
+test('labels plan limits separately from rejected tokens and keeps a confirmed zero', async () => {
+    Object.assign(process.env, {
+        ANALYTICS_VERCEL_TOKEN: 'private-token', ANALYTICS_TEAM_ID: 'team_travel',
+        SUPABASE_URL: 'https://bookings.example.org', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_private',
+    });
+    jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+        if (options?.method === 'HEAD') return new Response(null, { headers: { 'content-range': '*/0' } });
+        if (String(url).includes('/metrics')) return new Response(null, { status: 402 });
+        if (String(url).includes('aggregate')) return Response.json({ data: [] });
+        return Response.json({ data: { visitors: 0, pageviews: 0 } });
+    });
+    const report = await getReport(0, 'tablet');
+    expect(report.issues.join(' ')).toMatch(/Speed Insights · HTTP 402.*project plan/);
+    expect(report.issues.join(' ')).toMatch(/Observability · HTTP 402.*Observability Plus/);
+    expect(report).toMatchObject({ speed: null, enquiries: 0, totals: { visitors: 0, pageviews: 0 } });
 });
