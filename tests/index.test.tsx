@@ -117,3 +117,13 @@ it('shows Vercel p75 values even without behaviour data and distinguishes empty 
     rerender(<Dashboard report={{ ...report, behaviour: null, speed: { LCP: null, INP: null, CLS: null } }} />);
     expect(screen.getByText(/No Speed Insights samples/)).toBeInTheDocument();
 });
+
+it('distinguishes tracked sessions from trek journeys and flags mismatched device totals', () => {
+    const partial = { ...report, totals: { visitors: 8, pageviews: 47 }, devices: [{ label: 'desktop', value: 7 }] };
+    const { rerender } = render(<Dashboard report={partial} />);
+    expect(screen.getByRole('region', { name: 'Journey counts' })).toHaveTextContent('Tracked sessions 7Trek journeys 5');
+    expect(screen.getByText(/repeat views/)).toBeInTheDocument();
+    expect(screen.getByText(/47 total views and 7 views by device/)).toBeInTheDocument();
+    rerender(<Dashboard report={{ ...partial, totals: { visitors: 3, pageviews: 7 } }} />);
+    expect(screen.queryByText(/views by device/)).toBeNull();
+});
