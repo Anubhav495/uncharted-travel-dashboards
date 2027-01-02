@@ -18,6 +18,19 @@ See the [production setup checklist](docs/production-setup.md) for every variabl
 
 Reports render on the server. Only aggregates and coverage timestamps reach the browser. Today defaults to the partial day since midnight in Asia/Kolkata. Other periods use complete calendar days. Reports are cached for up to five minutes. A source warning lists missing settings or a safe error summary for approved viewers. Compare the results with Vercel for the same period. When Observability Plus is available, function health combines production booking and authentication invocations, including GETs. Speed Insights uses a separate metrics query for the selected device. The reports never combine two counts for the same traffic.
 
+## Explore the report
+
+Use the sidebar or mobile menu to switch views. The dashboard reuses the authorized report when navigating sections or selecting a trek. **Copy report link** includes the view and active filters. Existing links open Overview.
+
+| View | What to look for |
+| --- | --- |
+| Overview | Site-wide traffic and saved enquiries alongside tracked sessions, active time and the enquiry funnel. |
+| Enquiry funnel | The largest drop by journey count, the percentage lost from the previous step and form starts by trek. The signed-out path and form comparison always include all treks. |
+| Trek comparison | Sort by journeys, active time, clicks, confirmations or rate. Select a trek to see its funnel and compare the same step across all treks. On mobile, choose **All columns** for extra counts. |
+| Traffic | Site-wide referrers, device shares and top pages. Device shares appear only when the breakdown matches the total. |
+| Interactions | Event counts and last recorded pages for the selected device. |
+| Site health | Speed Insights and site-wide booking and sign-in functions. Performance labels use [Core Web Vitals thresholds](https://web.dev/articles/vitals). |
+
 ## Time ranges and history
 
 Choose **Today** for the last 30 minutes, hour, three hours or a custom interval in IST. Enter a start time and leave **Until** blank to run through the latest report time. An explicit end time is exclusive. Quick ranges stop at midnight when looking back. A shared Today link always refers to the day it is opened. If the start time is still ahead, the dashboard shows the day so far with a warning. A session spanning the boundary may look incomplete.
@@ -35,11 +48,11 @@ Follow the [travel site's analytics guide](https://github.com/Anubhav495/unchart
 - The main funnel counts one ordered journey per trek per session. Three views of the same trek and a gallery visit in one session count as one trek journey. A session that visits only the home page counts as a tracked session with no trek journey. Do not subtract journeys from Vercel visitors to estimate drop-off. A click establishes exposure and a valid submit implies interaction. The signed-out branch requires a matching same-tab Google return within 30 minutes. Missing returns may include cancellations. Existing pending requests can stop progression and appear separately as events.
 - Browser confirmations require HTTP 201. Database totals count saved rows created in the period. They can differ if notification delivery delays the response. Never add these totals. Interaction bars include retries and validation events.
 - Active time counts focused visible time until 30 seconds without input. Deltas are sent on leaving the page, hiding the tab or at one-minute checkpoints. The mean and median cover timed sessions only. Long reading pauses and final unloads may be undercounted.
-- The device selector affects behaviour and Web Vitals. The trek selector affects the main enquiry funnel only. Traffic, health and database totals remain site-wide. No sign-in cookies, raw form data, search terms or personal identifiers should be sent as event properties.
+- The device selector affects behaviour and Web Vitals. The trek selection applies to the main enquiry funnel and the detailed trek panel. Traffic, health and database totals remain site-wide. No sign-in cookies, raw form data, search terms or personal identifiers should be sent as event properties.
 
 ## Adding dashboards
 
-Register a new report in `pages/_app.tsx` and call the shared `access` guard before fetching data in each server-side loader. Test signed-out, approved and removed viewers.
+For another view of this same report, update the view allowlist in `lib/filters.ts`, the menu in `components/Navigation.tsx` and the content in `pages/index.tsx`. For independent reports, call the shared `access` guard before fetching data in each server-side loader. Test signed-out, approved and removed viewers.
 
 ## Preview with sample data
 
